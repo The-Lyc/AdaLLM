@@ -14,6 +14,10 @@ Usage:
     python setup_runkv.py build_ext --inplace  # copies by default
     # disable the auto-copy behavior
     python setup_runkv.py build_ext --inplace --no-copy-to-site
+    # Build only the CE extension (no nvcc/GPU probing).
+    RUNKV_BUILD_TARGET=ce python setup_runkv.py build_ext --inplace --no-copy-to-site
+    # Build both the existing kernels and CE interop extension.
+    RUNKV_BUILD_CE=1 python setup_runkv.py build_ext --inplace --no-copy-to-site
 """
 
 import os
@@ -22,7 +26,7 @@ import sysconfig
 
 import torch
 from setuptools import setup
-from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+from torch.utils.cpp_extension import BuildExtension, CppExtension, CUDAExtension
 
 
 # NOTE: This is a standalone module; users often want "build_ext --inplace"
@@ -83,11 +87,13 @@ rpath_flags = [
     f"-Wl,-rpath,{cuda_lib_path}",
 ]
 
-setup(
-    name="runkv_kernels",
-    version="0.1.0",
-    packages=[],  # Don't include any Python packages, only the extension
-    ext_modules=[
+build_target = os.environ.get("RUNKV_BUILD_TARGET", "kernels")
+if build_target not in ("kernels", "ce", "all"):
+    raise ValueError("RUNKV_BUILD_TARGET must be kernels, ce, or all")
+
+ext_modules = []
+if build_target != "ce":
+    ext_modules.append(
         CUDAExtension(
             name="runkv_kernels",
             sources=[
@@ -104,7 +110,33 @@ setup(
             extra_link_args=rpath_flags,
             # Define RUNKV_STANDALONE_MODULE to enable PYBIND11 module
             define_macros=[("RUNKV_STANDALONE_MODULE", "1")],
-        ),
-    ],
+        )
+    )
+
+if build_target in ("ce", "all") or os.environ.get("RUNKV_BUILD_CE") == "1":
+    # The driver stub is a link-time fallback only. Never add stubs to RPATH:
+    # execution must resolve the installed NVIDIA driver's libcuda.so.1.
+    ext_modules.append(
+        CppExtension(
+            name="runkv_ce",
+            sources=[os.path.join(script_dir, "csrc/runkv_ce/bindings.cpp")],
+            depends=[
+                os.path.join(script_dir, "csrc/runkv_ce/encoder.h"),
+                os.path.join(script_dir, "csrc/runkv_ce/async.h"),
+                os.path.join(script_dir, "csrc/runkv_ce/host_cleanup.h"),
+            ],
+            include_dirs=[os.path.join(cuda_home, "include")],
+            library_dirs=[cuda_lib_path, os.path.join(cuda_lib_path, "stubs")],
+            libraries=["cuda", "cudart", "c10_cuda", "torch_cuda"],
+            extra_compile_args=["-O2", "-std=c++17", "-fvisibility=hidden"],
+            extra_link_args=rpath_flags,
+        )
+    )
+
+setup(
+    name="runkv_ce" if build_target == "ce" else "runkv_kernels",
+    version="0.1.0",
+    packages=[],  # Don't include any Python packages, only the extension
+    ext_modules=ext_modules,
     cmdclass={"build_ext": _BuildExtAndCopyToSite},
 )

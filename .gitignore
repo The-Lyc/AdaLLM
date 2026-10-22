@@ -233,6 +233,7 @@ benchmarks/**/benchmark_results/
 runkv_debug_logs/
 runkv_prehook_timing/
 runkv*/
+!csrc/runkv_ce/
 !benchmarks/runkv_resource_pressure/
 !benchmarks/runkv_resource_pressure/*.py
 #experimental results
