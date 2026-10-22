@@ -29,7 +29,8 @@ Environment variables (all optional, with sensible defaults):
     MAX_TOKENS             max output tokens (default 32)
     GPU_MEMORY_FRACTION    KV offload GPU fraction (default 0.9)
     NUM_DEVICE_BUFFERS     DMA device buffers (default 3)
-    H2D_COPY_MODE          "segment", CPU-gather "gather", or GPU-batch "uva"
+    H2D_COPY_MODE          "segment", "gather", "uva", or "ce_pipeline"
+    RUNKV_CE_TINYGRAD_PATH Pinned tinygrad checkout required for "ce_pipeline"
     ENABLE_NVTX            "1" (default) to emit NVTX scopes
     ENABLE_LAYERWISE_NVTX  "1" to also emit per-module NVTX
     ENABLE_NSYS            "1" to wrap with nsys profile
@@ -119,7 +120,7 @@ def main() -> None:
     gpu_memory_fraction = os.environ.get("GPU_MEMORY_FRACTION", "0.9")
     num_device_buffers = os.environ.get("NUM_DEVICE_BUFFERS", "3")
     h2d_copy_mode = os.environ.get("H2D_COPY_MODE", "segment")
-    if h2d_copy_mode not in ("segment", "gather", "uva"):
+    if h2d_copy_mode not in ("segment", "gather", "uva", "ce_pipeline"):
         raise ValueError(f"Unsupported H2D_COPY_MODE: {h2d_copy_mode!r}")
     gpu_memory_utilization = os.environ.get("GPU_MEMORY_UTILIZATION", "")
     max_num_seqs = os.environ.get("MAX_NUM_SEQS", "")
@@ -328,6 +329,9 @@ def main() -> None:
             "gpu_memory_fraction": gpu_memory_fraction,
             "num_device_buffers": num_device_buffers,
             "h2d_copy_mode": h2d_copy_mode,
+            "ce_tinygrad_path": os.environ.get("RUNKV_CE_TINYGRAD_PATH"),
+            "ce_timeout_s": os.environ.get("RUNKV_CE_TIMEOUT_S", "10"),
+            "ce_close_timeout_s": os.environ.get("RUNKV_CE_CLOSE_TIMEOUT_S", "10"),
             "gpu_memory_utilization": gpu_memory_utilization or None,
             "max_num_seqs": max_num_seqs or None,
             "max_staging_blocks": max_staging_blocks or None,

@@ -10,11 +10,55 @@ from pathlib import Path
 
 import pytest
 
+from scripts import run_llama_benchmark_batch as llama_batch
 from scripts import run_llama_benchmark_pipeline as llama_pipeline
 from scripts import run_staged_resource_benchmark as staged_pipeline
 from tools.analyze_staged_resource_comparison import _discover_run_inputs
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    "runkv_mode,tightllm_mode",
+    [
+        (None, None),
+        ("ce_pipeline", "segment"),
+        ("segment", "ce_pipeline"),
+        ("ce_pipeline", "ce_pipeline"),
+        ("gather", "uva"),
+    ],
+)
+def test_llama_batch_h2d_modes_reach_each_runner_environment(
+    runkv_mode: str | None,
+    tightllm_mode: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = json.loads((ROOT / "configs/benchmark_batch_llama2_7b.json").read_text())
+    config["tests"] = config["tests"][:1]
+    defaults = config["defaults"]
+    defaults.pop("h2d_copy_mode", None)
+    defaults.pop("tightllm_h2d_copy_mode", None)
+    if runkv_mode is not None:
+        # Exercise the OPT-compatible alias as well as pipeline's canonical flag.
+        defaults["runkv_h2d_copy_mode"] = runkv_mode
+    if tightllm_mode is not None:
+        defaults["tightllm_h2d_copy_mode"] = tightllm_mode
+    config_path = tmp_path / "batch.json"
+    config_path.write_text(json.dumps(config))
+    _, settings = llama_batch._load_settings(config_path)
+    command = llama_batch._command(
+        settings[0], "h2d-modes", ["--dry-run", "--skip-analysis", "--disable-nsys"]
+    )
+    monkeypatch.setattr(sys, "argv", command[1:])
+
+    assert llama_pipeline.main() == 0
+    output = capsys.readouterr().out
+    assert f"RunKV env H2D_COPY_MODE={runkv_mode or 'segment'}" in output
+    assert f"TightLLM env H2D_COPY_MODE={tightllm_mode or 'segment'}" in output
+    assert "RunKV env NUM_PROMPTS=32" in output
+    assert "TightLLM env MAX_TOKENS=64" in output
 
 
 def _run(*arguments: str) -> subprocess.CompletedProcess[str]:

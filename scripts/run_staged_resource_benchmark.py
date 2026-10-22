@@ -307,6 +307,18 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--gpu-memory-fraction", default="0.9")
     test.add_argument("--num-device-buffers", default="3")
     test.add_argument(
+        "--runkv-h2d-copy-mode",
+        choices=("segment", "gather", "uva", "ce_pipeline"),
+        default="segment",
+        help="KV H2D copy implementation for the RunKV benchmark step.",
+    )
+    test.add_argument(
+        "--tightllm-h2d-copy-mode",
+        choices=("segment", "gather", "uva", "ce_pipeline"),
+        default="segment",
+        help="KV H2D copy implementation for the TightLLM benchmark step.",
+    )
+    test.add_argument(
         "--max-num-seqs",
         default="",
         help=(
@@ -853,6 +865,18 @@ def _print_settings(args: argparse.Namespace, pattern_name: str) -> None:
 
 def main() -> None:
     args = build_parser().parse_args()
+    copy_suffix = "".join(
+        f"_{system}-{mode}"
+        for system, mode in (
+            ("rkcopy", args.runkv_h2d_copy_mode),
+            ("tlcopy", args.tightllm_h2d_copy_mode),
+        )
+        if mode != "segment"
+    )
+    # Batch tags already include this suffix. Direct invocations need it too
+    # so runs sharing a user tag cannot overwrite another copy backend's data.
+    if copy_suffix and not args.run_tag.endswith(copy_suffix):
+        args.run_tag += copy_suffix
     if (
         args.resource_pressure_mode == "process"
         and args.resource_pressure_kind == "sm"
@@ -939,6 +963,7 @@ def main() -> None:
                     "PLANNER": "feedback",
                     "DRY_RUN": "0",
                     "USE_STATE_MACHINE": "1",
+                    "H2D_COPY_MODE": args.runkv_h2d_copy_mode,
                     "REPLAY_ALLOCATION_POLICY": args.runkv_replay_allocation_policy,
                 },
             )
@@ -951,6 +976,7 @@ def main() -> None:
     if not args.skip_tightllm and not args.tightllm_run_dir:
         for repeat_idx in range(args.repeats):
             tightllm_extra_env = {
+                "H2D_COPY_MODE": args.tightllm_h2d_copy_mode,
                 "TIGHTLLM_PROFILE_PATH": args.tightllm_profile_path,
                 "TIGHTLLM_FEEDBACK_CORRECTION": "1" if args.tightllm_feedback_correction else "0",
                 "TIGHTLLM_REPLAY_ALLOCATION_POLICY": (

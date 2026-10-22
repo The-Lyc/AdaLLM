@@ -138,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     test.add_argument("--cpu-memory-fraction", type=float, default=0.8)
     test.add_argument(
         "--h2d-copy-mode",
-        choices=("segment", "gather", "uva"),
+        choices=("segment", "gather", "uva", "ce_pipeline"),
         default="segment",
     )
     test.add_argument(
@@ -148,7 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     test.add_argument(
         "--tightllm-h2d-copy-mode",
-        choices=("segment", "gather", "uva"),
+        choices=("segment", "gather", "uva", "ce_pipeline"),
         default="segment",
     )
     test.add_argument(

@@ -70,6 +70,8 @@ VALUE_OPTIONS = {
     "hardware_platform": "--hardware-platform",
     "tightllm_profile_root": "--tightllm-profile-root",
     "tightllm_profile_path": "--tightllm-profile-path",
+    "runkv_h2d_copy_mode": "--runkv-h2d-copy-mode",
+    "tightllm_h2d_copy_mode": "--tightllm-h2d-copy-mode",
     "runkv_replay_allocation_policy": "--runkv-replay-allocation-policy",
     "tightllm_replay_allocation_policy": "--tightllm-replay-allocation-policy",
     "resource_pressure_kind": "--resource-pressure-kind",
@@ -127,6 +129,8 @@ LIST_OPTIONS = {
 }
 
 CHOICES = {
+    "runkv_h2d_copy_mode": {"segment", "gather", "uva", "ce_pipeline"},
+    "tightllm_h2d_copy_mode": {"segment", "gather", "uva", "ce_pipeline"},
     "resource_pressure_kind": {"io", "sm"},
     "resource_pressure_clock": {"step", "time"},
     "resource_pressure_direction": {"h2d", "d2h", "bidirectional"},
@@ -250,7 +254,7 @@ def _run_tag(setting: dict[str, Any], index: int, timestamp: str) -> str:
             ]
         ),
     )
-    return "_".join(
+    tag = "_".join(
         [
             timestamp,
             f"j{index:03d}",
@@ -262,6 +266,15 @@ def _run_tag(setting: dict[str, Any], index: int, timestamp: str) -> str:
             f"d{_sanitize(setting['max_tokens'])}",
         ]
     )
+    # Preserve existing segment tags while separating alternate copy backends.
+    for system, field in (
+        ("rkcopy", "runkv_h2d_copy_mode"),
+        ("tlcopy", "tightllm_h2d_copy_mode"),
+    ):
+        mode = setting.get(field, "segment")
+        if mode != "segment":
+            tag += f"_{system}-{_sanitize(mode)}"
+    return tag
 
 
 def _resolve_profile(setting: dict[str, Any]) -> None:

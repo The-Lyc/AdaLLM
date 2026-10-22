@@ -100,7 +100,7 @@ def run_feedback_observation(
         )
     async_plan_build = os.environ.get("ASYNC_PLAN_BUILD", "1") == "1"
     h2d_copy_mode = os.environ.get("H2D_COPY_MODE", "segment")
-    if h2d_copy_mode not in ("segment", "gather", "uva"):
+    if h2d_copy_mode not in ("segment", "gather", "uva", "ce_pipeline"):
         raise ValueError(f"Unsupported H2D_COPY_MODE: {h2d_copy_mode!r}")
     tightllm_profile_path = os.environ.get("TIGHTLLM_PROFILE_PATH", "")
     tightllm_feedback_correction = (
@@ -415,6 +415,9 @@ def run_feedback_observation(
             "component_artifact_prefix": component_artifact_prefix,
             "layer_recompute_async_plan_build": async_plan_build,
             "h2d_copy_mode": h2d_copy_mode,
+            "ce_tinygrad_path": os.environ.get("RUNKV_CE_TINYGRAD_PATH"),
+            "ce_timeout_s": os.environ.get("RUNKV_CE_TIMEOUT_S", "10"),
+            "ce_close_timeout_s": os.environ.get("RUNKV_CE_CLOSE_TIMEOUT_S", "10"),
             "layer_recompute_use_state_machine": use_state_machine,
             "layer_recompute_replay_allocation_policy": replay_allocation_policy,
             "resource_pressure_kind": resource_pressure_kind,

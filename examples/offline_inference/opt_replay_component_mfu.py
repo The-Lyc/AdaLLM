@@ -144,12 +144,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--h2d-copy-mode",
-        choices=["segment", "gather", "uva"],
+        choices=["segment", "gather", "uva", "ce_pipeline"],
         default="segment",
         help=(
             "KV H2D staging implementation used by RunKV: segment DMA, "
-            "CPU gather + DMA, or GPU UVA batch copy."
+            "CPU gather + DMA, GPU UVA batch copy, or raw CE pipeline."
         ),
+    )
+    parser.add_argument(
+        "--ce-tinygrad-path", default=os.environ.get("RUNKV_CE_TINYGRAD_PATH")
+    )
+    parser.add_argument(
+        "--ce-timeout-s", type=float, default=os.environ.get("RUNKV_CE_TIMEOUT_S", "10")
+    )
+    parser.add_argument(
+        "--ce-close-timeout-s", type=float,
+        default=os.environ.get("RUNKV_CE_CLOSE_TIMEOUT_S", "10"),
     )
     parser.add_argument(
         "--tightllm-profile-path",
@@ -430,6 +440,9 @@ def make_kv_offload_config(
     planner_dry_run: bool,
     async_plan_build: bool = True,
     h2d_copy_mode: str = "segment",
+    ce_tinygrad_path: str | None = None,
+    ce_timeout_s: float = 10.0,
+    ce_close_timeout_s: float = 10.0,
     use_state_machine: bool = False,
     replay_allocation_policy: str = "spread",
     tightllm_profile_path: str | None = None,
@@ -448,6 +461,10 @@ def make_kv_offload_config(
         "enable_async_offload": True,
         "cpu_memory_limit": cpu_memory_limit,
         "cpu_memory_fraction": cpu_memory_fraction,
+        "h2d_copy_mode": h2d_copy_mode,
+        "ce_tinygrad_path": ce_tinygrad_path,
+        "ce_timeout_s": ce_timeout_s,
+        "ce_close_timeout_s": ce_close_timeout_s,
     }
     if setting == "baseline":
         config["enable_layer_recompute"] = False
@@ -458,7 +475,6 @@ def make_kv_offload_config(
         config["layer_recompute_planner"] = planner
         config["layer_recompute_planner_dry_run"] = planner_dry_run
         config["layer_recompute_async_plan_build"] = async_plan_build
-        config["h2d_copy_mode"] = h2d_copy_mode
         config["layer_recompute_use_state_machine"] = use_state_machine
         config["layer_recompute_replay_allocation_policy"] = replay_allocation_policy
         if planner == "tightllm":
@@ -806,6 +822,9 @@ def main() -> None:
                         planner_dry_run=args.planner_dry_run,
                         async_plan_build=not args.no_async_plan_build,
                         h2d_copy_mode=args.h2d_copy_mode,
+                        ce_tinygrad_path=args.ce_tinygrad_path,
+                        ce_timeout_s=args.ce_timeout_s,
+                        ce_close_timeout_s=args.ce_close_timeout_s,
                         use_state_machine=args.use_state_machine,
                         replay_allocation_policy=args.replay_allocation_policy,
                         tightllm_profile_path=args.tightllm_profile_path,
