@@ -607,7 +607,10 @@ class EngineArgs:
     runkv_layer_recompute_planner: Literal["static", "feedback"] = "static"
     runkv_layer_recompute_planner_dry_run: bool = False
     runkv_layer_recompute_async_plan_build: bool = True
-    runkv_h2d_copy_mode: Literal["segment", "gather", "uva"] = "segment"
+    runkv_h2d_copy_mode: Literal["segment", "gather", "uva", "ce_pipeline"] = "segment"
+    runkv_ce_tinygrad_path: str | None = None
+    runkv_ce_timeout_s: float = 10.0
+    runkv_ce_close_timeout_s: float = 10.0
     runkv_layer_recompute_use_state_machine: bool = False
 
     # RunKV layer-wise KV cache offload configuration
@@ -1073,14 +1076,19 @@ class EngineArgs:
         )
         runkv_group.add_argument(
             "--runkv-h2d-copy-mode",
-            choices=["segment", "gather", "uva"],
+            choices=["segment", "gather", "uva", "ce_pipeline"],
             default="segment",
             help=(
                 "KV H2D staging implementation for RunKV: contiguous segment "
-                "DMA, CPU gather followed by DMA, or GPU UVA batch copy. "
+                "DMA, CPU gather followed by DMA, GPU UVA batch copy, "
+                "or raw CE pipeline. "
                 "Default: segment."
             ),
         )
+
+        runkv_group.add_argument("--runkv-ce-tinygrad-path", type=str, default=None)
+        runkv_group.add_argument("--runkv-ce-timeout-s", type=float, default=10.0)
+        runkv_group.add_argument("--runkv-ce-close-timeout-s", type=float, default=10.0)
 
         # Multimodal related configs
         multimodal_kwargs = get_kwargs(MultiModalConfig)
@@ -1996,6 +2004,9 @@ class EngineArgs:
                 self.runkv_layer_recompute_async_plan_build
             ),
             h2d_copy_mode=self.runkv_h2d_copy_mode,
+            ce_tinygrad_path=self.runkv_ce_tinygrad_path,
+            ce_timeout_s=self.runkv_ce_timeout_s,
+            ce_close_timeout_s=self.runkv_ce_close_timeout_s,
             layer_recompute_use_state_machine=(
                 self.runkv_layer_recompute_use_state_machine
             ),

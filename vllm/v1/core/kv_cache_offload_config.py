@@ -72,7 +72,13 @@ class RunKVOffloadConfig:
     # KV H2D staging implementation. "segment" copies contiguous logical
     # ranges directly, "gather" gathers selected blocks on the CPU before
     # DMA, and "uva" uses the GPU UVA batch-copy kernel.
-    h2d_copy_mode: Literal["segment", "gather", "uva"] = "segment"
+    h2d_copy_mode: Literal["segment", "gather", "uva", "ce_pipeline"] = "segment"
+
+    # Optional raw CE backend. Selecting it requires the pinned NVK checkout;
+    # initialization failures are fatal rather than falling back to another mode.
+    ce_tinygrad_path: str | None = None
+    ce_timeout_s: float = 10.0
+    ce_close_timeout_s: float = 10.0
 
     # --- TightLLM planner settings ---
     # Path to offline profile JSON produced by tightllm_offline_profiler.

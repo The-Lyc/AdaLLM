@@ -506,7 +506,7 @@ class TestRunKVOffloadConfig:
         assert config.enabled is False
         assert config.num_device_buffers == 3
         assert config.max_staging_blocks is None
-        assert config.gpu_memory_fraction == 0.1
+        assert config.gpu_memory_fraction == 0.9
         assert config.enable_async_prefetch is True
         assert config.enable_async_offload is True
         assert config.layer_recompute_mode == "io_hidden_states"
@@ -604,6 +604,7 @@ class TestRunKVMemorySizing:
         runner.use_runkv = True
         runner.device = DEVICE
         runner.runner_only_attn_layers = set()
+        runner.kv_offload_config = RunKVOffloadConfig(enabled=True)
 
         kv_cache_raw_tensors = runner._allocate_kv_cache_tensors(kv_cache_config)
         assert set(kv_cache_raw_tensors.keys()) == {

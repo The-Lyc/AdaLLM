@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import ctypes
 import functools
 import gc
 import itertools
+import math
 import os
 import time
 from collections import defaultdict
@@ -445,6 +447,29 @@ class ExecuteModelState(NamedTuple):
     cudagraph_stats: CUDAGraphStat | None
 
 
+def _allocate_ce_cpu_cache(nbytes: int) -> torch.Tensor:
+    """Own complete pinned pages despite PyTorch's sub-page allocator reuse.
+
+    The buffer object retained by frombuffer holds the original pinned owner.
+    Its new storage exposes only complete, exclusively owned pages to UVM;
+    the returned logical tensor can be shorter than that registered storage.
+    """
+    if nbytes <= 0:
+        raise ValueError("CE CPU cache size must be positive")
+    page = os.sysconf("SC_PAGE_SIZE")
+    mapped_nbytes = cdiv(nbytes, page) * page
+    owner = torch.empty(
+        mapped_nbytes + page - 1,
+        dtype=torch.uint8,
+        device="cpu",
+        pin_memory=True,
+    )
+    address = cdiv(owner.data_ptr(), page) * page
+    buffer = (ctypes.c_byte * mapped_nbytes).from_address(address)
+    buffer._pinned_owner = owner
+    return torch.frombuffer(buffer, dtype=torch.int8)[:nbytes].zero_()
+
+
 class PagedBlockMapper:
     """Map logical KV blocks on CPU to a limited set of GPU staging slots.
 
@@ -486,7 +511,11 @@ class PagedBlockMapper:
         gpu_buffers: dict[int, torch.Tensor],
         cpu_caches_per_layer: dict[str, torch.Tensor],
         device: torch.device,
-        h2d_copy_mode: Literal["segment", "gather", "uva"] = "segment",
+        h2d_copy_mode: Literal["segment", "gather", "uva", "ce_pipeline"] = "segment",
+        ce_backend: Any | None = None,
+        ce_shared_buffers: dict[int, Any] | None = None,
+        ce_initial_event: torch.cuda.Event | None = None,
+        ce_timeout_s: float = 10.0,
     ) -> None:
         """Initialize the PagedBlockMapper.
 
@@ -504,9 +533,44 @@ class PagedBlockMapper:
         self.gpu_buffers = gpu_buffers
         self.cpu_caches_per_layer = cpu_caches_per_layer
         self.device = device
-        if h2d_copy_mode not in ("segment", "gather", "uva"):
+        if h2d_copy_mode not in ("segment", "gather", "uva", "ce_pipeline"):
             raise ValueError(f"Unsupported RunKV H2D copy mode: {h2d_copy_mode!r}")
         self.h2d_copy_mode = h2d_copy_mode
+        self._ce_backend = ce_backend
+        self._ce_shared_buffers = ce_shared_buffers or {}
+        self._ce_timeout_s = ce_timeout_s
+        self._ce_sources: dict[str, Any] = {}
+        # Slot ownership survives layer-event cleanup and step boundaries.
+        self.buffer_release_events: dict[int, torch.cuda.Event] = {}
+        if h2d_copy_mode == "ce_pipeline":
+            if ce_backend is None or ce_initial_event is None:
+                raise ValueError(
+                    "CE mapper requires a backend and initialization event"
+                )
+            if len(gpu_buffers) < 2 or set(gpu_buffers) != set(self._ce_shared_buffers):
+                raise ValueError(
+                    "CE mapper requires at least two shared staging buffers"
+                )
+            for buffer_idx, buffer in gpu_buffers.items():
+                if (
+                    buffer.ndim < 2
+                    or buffer.shape[0] != 2
+                    or not buffer.is_contiguous()
+                ):
+                    raise ValueError(
+                        "CE requires contiguous [2, blocks, ...] KV buffers"
+                    )
+                self.buffer_release_events[buffer_idx] = ce_initial_event
+            for layer_name, source in cpu_caches_per_layer.items():
+                if (
+                    source.ndim < 2
+                    or source.shape[0] != 2
+                    or not source.is_contiguous()
+                ):
+                    raise ValueError(
+                        "CE requires contiguous [2, blocks, ...] CPU KV cache"
+                    )
+                self._ce_sources[layer_name] = ce_backend.register_host_storage(source)
 
         # Determine which dimension indexes KV-cache blocks.
         # Common layouts are:
@@ -632,6 +696,8 @@ class PagedBlockMapper:
     def _validate_shapes_for_layer(
         self, *, layer_name: str, gpu_buffer: torch.Tensor, cpu_cache: torch.Tensor
     ) -> None:
+        if self.h2d_copy_mode == "ce_pipeline" and gpu_buffer.dtype != cpu_cache.dtype:
+            raise ValueError("ce_pipeline requires identical CPU and staging KV dtypes")
         if gpu_buffer.ndim != cpu_cache.ndim:
             raise RuntimeError(
                 "RunKV staging/cpu cache rank mismatch for layer "
@@ -960,7 +1026,7 @@ class PagedBlockMapper:
         Returns:
             buffer_idx: The GPU buffer index used for this layer.
         """
-        if not self.mapping:
+        if not self.mapping and self.h2d_copy_mode != "ce_pipeline":
             if self._timing_enabled:
                 self._last_timing = {
                     "segment_build": 0.0,
@@ -993,6 +1059,9 @@ class PagedBlockMapper:
             skip = skip_block_ids or set()
 
             with torch.cuda.stream(self.load_stream):
+                if self.h2d_copy_mode == "ce_pipeline":
+                    self._ce_backend.reap_completed()
+                    self.buffer_release_events[buffer_idx].wait(self.load_stream)
                 if self._sync_buffer_reuse:
                     prev_layer_idx = layer_idx - self.num_buffers
                     prev_offload_event = (
@@ -1080,7 +1149,32 @@ class PagedBlockMapper:
                 if _t:
                     _tg0 = _time.perf_counter()
                 bytes_total = 0
-                if segments and self.h2d_copy_mode == "segment":
+                if segments and self.h2d_copy_mode == "ce_pipeline":
+                    element_bytes = cpu_cache.element_size()
+                    block_bytes = cpu_cache.stride(1) * element_bytes
+                    ranges = [
+                        (
+                            outer * cpu_cache.stride(0) * element_bytes
+                            + src_start * block_bytes,
+                            outer * gpu_buffer.stride(0) * element_bytes
+                            + self.mapping[src_start] * block_bytes,
+                            slen * block_bytes,
+                        )
+                        for outer in range(2)
+                        for src_start, slen in segments
+                    ]
+                    with record_function_or_nullcontext(
+                        f"runkv:ce_pipeline:L{layer_idx}"
+                    ):
+                        self._ce_backend.enqueue(
+                            self._ce_sources[layer_name],
+                            self._ce_shared_buffers[buffer_idx],
+                            ranges,
+                            self.load_stream,
+                            layer_idx=layer_idx,
+                        )
+                    bytes_total = copy_count * block_bytes * 2
+                elif segments and self.h2d_copy_mode == "segment":
                     bd = self._blocks_dim
                     with record_function_or_nullcontext(
                         f"runkv:mseg_dma:L{layer_idx}"
@@ -1195,6 +1289,9 @@ class PagedBlockMapper:
                     self._last_timing["uva_batch_copy"] = (
                         copy_time if self.h2d_copy_mode == "uva" else 0.0
                     )
+                    self._last_timing["ce_pipeline"] = (
+                        copy_time if self.h2d_copy_mode == "ce_pipeline" else 0.0
+                    )
                     self._last_timing["copy_count"] = copy_count
                     self._last_timing["num_segments"] = len(segments)
 
@@ -1284,6 +1381,10 @@ class PagedBlockMapper:
             dirty_blocks: Set of logical block IDs that were written to.
         """
         if not dirty_blocks:
+            if self.h2d_copy_mode == "ce_pipeline":
+                event = torch.cuda.Event()
+                event.record(torch.cuda.current_stream(self.device))
+                self.buffer_release_events[layer_idx % self.num_buffers] = event
             return
 
         with record_function_or_nullcontext(
@@ -1362,6 +1463,14 @@ class PagedBlockMapper:
                 event = torch.cuda.Event()
                 event.record(self.offload_stream)
                 self.offload_events[layer_idx] = event
+                if self.h2d_copy_mode == "ce_pipeline":
+                    self.buffer_release_events[buffer_idx] = event
+
+    def wait_cuda_event(self, event: torch.cuda.Event) -> None:
+        if self.h2d_copy_mode == "ce_pipeline":
+            self._ce_backend.wait_event(event, timeout_s=self._ce_timeout_s)
+        else:
+            event.synchronize()
 
     def sync_offload_layer(self, layer_idx: int) -> None:
         """Wait for async offload of specified layer to complete.
@@ -1375,7 +1484,7 @@ class PagedBlockMapper:
         event = self.offload_events.get(layer_idx)
         if event is not None:
             with record_function_or_nullcontext(f"runkv:d2h_sync:L{layer_idx}"):
-                event.synchronize()
+                self.wait_cuda_event(event)
             del self.offload_events[layer_idx]
 
     def sync_all_offloads(self) -> None:
@@ -1387,6 +1496,11 @@ class PagedBlockMapper:
         with record_function_or_nullcontext("runkv:d2h_sync_all"):
             for layer_idx in list(self.offload_events.keys()):
                 self.sync_offload_layer(layer_idx)
+            if self.h2d_copy_mode == "ce_pipeline":
+                # Empty H2D / dirty sets can still have a CUDA consumer but no
+                # offload event or CE ticket. Bound their step-end wait too.
+                for event in self.buffer_release_events.values():
+                    self.wait_cuda_event(event)
 
     def flush_layer(
         self, layer_name: str, layer_idx: int, dirty_blocks: set[int]
@@ -1581,6 +1695,9 @@ class GPUModelRunner(
         self.paged_block_mappers: list[PagedBlockMapper] = []
         self.paged_dirty_blocks: list[set[int]] = []
         self._staging_blocks_per_buffer: int = 0  # Set in _allocate_kv_buffer_tensors
+        self._ce_backend: Any | None = None
+        self._ce_shared_buffers: dict[int, Any] = {}
+        self._ce_initial_event: torch.cuda.Event | None = None
         # Best-effort budget (bytes) for sizing RunKV GPU staging buffers.
         # This is populated by
         # vllm.v1.worker.gpu_worker.Worker.determine_available_memory() after
@@ -1627,6 +1744,7 @@ class GPUModelRunner(
         self._prehook_t_sio_mseg_dma: float = 0.0
         self._prehook_t_sio_gather_dma: float = 0.0
         self._prehook_t_sio_uva_batch_copy: float = 0.0
+        self._prehook_t_sio_ce_pipeline: float = 0.0
         self._prehook_t_sio_event: float = 0.0
         # -- cpu_fill_h2d_async sub-parts --
         self._prehook_t_sio_cf_prepare: float = 0.0
@@ -3357,6 +3475,7 @@ class GPUModelRunner(
             "sio_mseg_dma_ms",
             "sio_gather_dma_ms",
             "sio_uva_batch_copy_ms",
+            "sio_ce_pipeline_ms",
             "sio_event_ms",
             "sio_cf_prepare_ms",
             "sio_cf_gather_ms",
@@ -3674,8 +3793,8 @@ class GPUModelRunner(
                                 # that same stream and already represents
                                 # the final ready point. Compute-end anchor
                                 # is qkv_proj(L)'s end on the compute stream.
-                                qkv_end_event.synchronize()
-                                final_ready_event.synchronize()
+                                mapper.wait_cuda_event(qkv_end_event)
+                                mapper.wait_cuda_event(final_ready_event)
                                 compute_end_ms = float(
                                     step_anchor_event.elapsed_time(
                                         qkv_end_event
@@ -4199,6 +4318,9 @@ class GPUModelRunner(
                             self._prehook_t_sio_uva_batch_copy += _la.get(
                                 "uva_batch_copy", 0.0
                             )
+                            self._prehook_t_sio_ce_pipeline += _la.get(
+                                "ce_pipeline", 0.0
+                            )
                             self._prehook_t_sio_event += _la.get("event", 0.0)
                             # Collect cpu_fill sub-timings only when
                             # load_cpu_fill_h2d_async was actually called;
@@ -4400,6 +4522,13 @@ class GPUModelRunner(
                 self.layer_recompute_enabled
                 and self.layer_recompute_manager is not None
             ):
+                if self._ce_backend is not None:
+                    pending = self.layer_recompute_manager._hs_d2h_events_by_layer
+                    for events in pending.values():
+                        for event in events:
+                            self._ce_backend.wait_event(
+                                event, timeout_s=self.kv_offload_config.ce_timeout_s
+                            )
                 self.layer_recompute_manager.sync_hs_d2h()
 
     def _build_attention_metadata(
@@ -6122,6 +6251,28 @@ class GPUModelRunner(
         scheduler_output: "SchedulerOutput",
         intermediate_tensors: IntermediateTensors | None = None,
     ) -> ModelRunnerOutput | AsyncModelRunnerOutput | IntermediateTensors | None:
+        try:
+            if (
+                self.use_runkv
+                and self.kv_offload_config.h2d_copy_mode == "ce_pipeline"
+                and self._ce_backend is None
+            ):
+                raise RuntimeError(
+                    "ce_pipeline backend is not initialized or has closed"
+                )
+            if self._ce_backend is not None:
+                with self._ce_backend.execution_scope():
+                    return self._execute_model(scheduler_output, intermediate_tensors)
+            return self._execute_model(scheduler_output, intermediate_tensors)
+        except BaseException:
+            self._close_runkv_ce_after_error()
+            raise
+
+    def _execute_model(
+        self,
+        scheduler_output: "SchedulerOutput",
+        intermediate_tensors: IntermediateTensors | None = None,
+    ) -> ModelRunnerOutput | AsyncModelRunnerOutput | IntermediateTensors | None:
         if self.execute_model_state is not None:
             raise RuntimeError(
                 "State error: sample_tokens() must be called "
@@ -6333,6 +6484,7 @@ class GPUModelRunner(
                 + self._prehook_t_sio_mseg_dma
                 + self._prehook_t_sio_gather_dma
                 + self._prehook_t_sio_uva_batch_copy
+                + self._prehook_t_sio_ce_pipeline
                 + self._prehook_t_sio_event
                 + self._prehook_t_sio_cf_prepare
                 + self._prehook_t_sio_cf_gather
@@ -6357,6 +6509,7 @@ class GPUModelRunner(
                     "sio_uva_batch_copy_ms": (
                         self._prehook_t_sio_uva_batch_copy * 1000
                     ),
+                    "sio_ce_pipeline_ms": self._prehook_t_sio_ce_pipeline * 1000,
                     "sio_event_ms": self._prehook_t_sio_event * 1000,
                     "sio_cf_prepare_ms": self._prehook_t_sio_cf_prepare * 1000,
                     "sio_cf_gather_ms": self._prehook_t_sio_cf_gather * 1000,
@@ -6396,6 +6549,7 @@ class GPUModelRunner(
             self._prehook_t_sio_mseg_dma = 0.0
             self._prehook_t_sio_gather_dma = 0.0
             self._prehook_t_sio_uva_batch_copy = 0.0
+            self._prehook_t_sio_ce_pipeline = 0.0
             self._prehook_t_sio_event = 0.0
             self._prehook_t_sio_cf_prepare = 0.0
             self._prehook_t_sio_cf_gather = 0.0
@@ -8541,6 +8695,104 @@ class GPUModelRunner(
 
         return blocks_per_buffer
 
+    def _validate_ce_scope(self, kv_cache_config: KVCacheConfig) -> None:
+        config = self.kv_offload_config
+        if not self.use_runkv or config.h2d_copy_mode != "ce_pipeline":
+            return
+        if self.device.type != "cuda" or not self.model_config.enforce_eager:
+            raise ValueError("ce_pipeline requires CUDA with enforce_eager=True")
+        if self.compilation_config.cudagraph_mode != CUDAGraphMode.NONE:
+            raise ValueError("ce_pipeline does not support CUDA Graphs")
+        if self.compilation_config.mode != CompilationMode.NONE:
+            raise ValueError("ce_pipeline requires fully eager execution")
+        if self.model_config.enable_sleep_mode:
+            raise ValueError("ce_pipeline does not support sleep mode")
+        if self.parallel_config.use_ubatching:
+            raise ValueError("ce_pipeline does not support ubatching")
+        for name in (
+            "tensor_parallel_size", "pipeline_parallel_size", "data_parallel_size",
+            "decode_context_parallel_size", "prefill_context_parallel_size",
+        ):
+            if getattr(self.parallel_config, name, 1) != 1:
+                raise ValueError(f"ce_pipeline requires {name}=1")
+        if self.speculative_config is not None or self.shared_kv_cache_layers:
+            raise ValueError(
+                "ce_pipeline does not support speculative or shared-layer KV"
+            )
+        if len(kv_cache_config.kv_cache_groups) != 1:
+            raise ValueError("ce_pipeline requires exactly one KV cache group")
+        spec = kv_cache_config.kv_cache_groups[0].kv_cache_spec
+        if not isinstance(spec, AttentionSpec):
+            raise ValueError("ce_pipeline requires a uniform attention KV cache")
+        if not 2 <= config.num_device_buffers <= len(kv_cache_config.kv_cache_tensors):
+            raise ValueError(
+                "ce_pipeline requires at least two available staging buffers"
+            )
+        if not config.ce_tinygrad_path:
+            raise ValueError(
+                "ce_pipeline requires ce_tinygrad_path to the pinned checkout"
+            )
+        for name in ("ce_timeout_s", "ce_close_timeout_s"):
+            value = getattr(config, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+
+    def close_runkv_ce_backend(self, *, worker_failed: bool = False) -> None:
+        """Retire CE and every CUDA user before releasing shared mappings."""
+        backend = self._ce_backend
+        if backend is None:
+            return
+        streams = [torch.cuda.current_stream(self.device)]
+        events = []
+        for mapper in self.paged_block_mappers:
+            streams.extend((mapper.load_stream, mapper.offload_stream))
+            events.extend(mapper.buffer_release_events.values())
+        backend.close(
+            last_use_events=events,
+            last_use_streams=streams,
+            timeout_s=self.kv_offload_config.ce_close_timeout_s,
+            release_views=self._release_runkv_ce_views,
+            worker_failed=worker_failed,
+        )
+        self._ce_backend = None
+
+    def _release_runkv_ce_views(self) -> None:
+        """Release model views while backend close supervision is still armed."""
+        self._ce_shared_buffers.clear()
+        self._ce_initial_event = None
+        # Drop all views only after a successful drain. A failed/poisoned
+        # backend retains every mapping until the worker process exits.
+        for handle in self.runkv_hooks:
+            handle.remove()
+        self.runkv_hooks.clear()
+        if self.layer_recompute_manager is not None:
+            self.layer_recompute_manager.remove_layernorm_hooks()
+        self.layer_recompute_manager = None
+        self.replay_plan_provider = None
+        self.layer_recompute_enabled = False
+        forward_context = self.compilation_config.static_forward_context
+        for layer_name in self.cpu_kv_caches_per_layer:
+            if layer_name in forward_context:
+                forward_context[layer_name].kv_cache = []
+        self.kv_caches.clear()
+        self.kv_buffers.clear()
+        self.cpu_kv_caches_per_layer.clear()
+        self.paged_block_mappers.clear()
+        self.paged_dirty_blocks.clear()
+        self.paged_block_tables.clear()
+        self.paged_slot_mappings.clear()
+
+        # A rebuild recreates metadata builders from the new KV-cache layout.
+        # Keeping these groups would both retain old metadata and trip the
+        # initialize_attn_backend() single-initialization assertion.
+        self.attn_groups.clear()
+
+    def _close_runkv_ce_after_error(self) -> None:
+        try:
+            self.close_runkv_ce_backend(worker_failed=True)
+        except BaseException:
+            logger.exception("CE cleanup failed; retaining mappings until process exit")
+
     def _allocate_kv_buffer_tensors(
         self, kv_cache_config: KVCacheConfig, kv_offload_config: RunKVOffloadConfig
     ) -> dict[int, torch.Tensor]:
@@ -8564,6 +8816,45 @@ class GPUModelRunner(
 
         # Store for later use by PagedBlockMapper
         self._staging_blocks_per_buffer = staging_blocks
+
+        if kv_offload_config.h2d_copy_mode == "ce_pipeline":
+            from vllm.v1.worker.runkv_ce_pipeline import (
+                MAX_COPIES,
+                MAX_COPY_BYTES,
+                CePipelineAsyncBackend,
+            )
+
+            spec = kv_cache_config.kv_cache_groups[0].kv_cache_spec
+            kernel_block_size = self.input_batch.block_table.block_tables[0].block_size
+            split_blocks = spec.block_size // kernel_block_size
+            if (
+                split_blocks < 1
+                or spec.block_size % kernel_block_size
+                or spec.page_size_bytes % (2 * split_blocks)
+            ):
+                raise ValueError(
+                    "ce_pipeline requires equally sized contiguous K/V blocks"
+                )
+            block_bytes = spec.page_size_bytes // (2 * split_blocks)
+            max_copies = (
+                2 * staging_blocks * split_blocks * cdiv(block_bytes, MAX_COPY_BYTES)
+            )
+            if not 0 < max_copies <= MAX_COPIES:
+                raise ValueError(
+                    f"CE staging needs capacity for {max_copies} copies, maximum "
+                    f"{MAX_COPIES}; reduce max_staging_blocks"
+                )
+            self._ce_backend = CePipelineAsyncBackend(
+                self.device.index
+                if self.device.index is not None
+                else torch.cuda.current_device(),
+                tinygrad_path=kv_offload_config.ce_tinygrad_path,
+                max_copies=max_copies,
+                timeout_s=kv_offload_config.ce_timeout_s,
+                close_timeout_s=kv_offload_config.ce_close_timeout_s,
+                pool_depth=3,
+                enable_sleep_mode=self.model_config.enable_sleep_mode,
+            )
 
         for buffer_idx, kv_cache_tensor in enumerate(kv_cache_config.kv_cache_tensors):
             if buffer_idx >= num_device_buffers:
@@ -8593,7 +8884,13 @@ class GPUModelRunner(
             else:
                 buffer_size = staging_blocks * bytes_per_block
 
-            tensor = torch.zeros(buffer_size, dtype=torch.int8, device=self.device)
+            if self._ce_backend is not None:
+                shared = self._ce_backend.allocate_staging(buffer_size)
+                self._ce_shared_buffers[buffer_idx] = shared
+                tensor = shared.tensor.view(torch.int8)
+                tensor.zero_()
+            else:
+                tensor = torch.zeros(buffer_size, dtype=torch.int8, device=self.device)
             kv_buffer_raw_tensors[buffer_idx] = tensor
 
             logger.debug(
@@ -8605,6 +8902,9 @@ class GPUModelRunner(
                 full_cpu_blocks,
             )
 
+        if self._ce_backend is not None:
+            self._ce_initial_event = torch.cuda.Event()
+            self._ce_initial_event.record(torch.cuda.current_stream(self.device))
         return kv_buffer_raw_tensors
 
     def _reshape_kv_buffer_tensors(
@@ -8707,12 +9007,15 @@ class GPUModelRunner(
         kv_cache_raw_tensors: dict[str, torch.Tensor] = {}
         should_pin = paging_tensor_device.type == "cpu"
         for kv_cache_tensor in kv_cache_config.kv_cache_tensors:
-            tensor = torch.zeros(
-                kv_cache_tensor.size,
-                dtype=torch.int8,
-                device=paging_tensor_device,
-                pin_memory=should_pin,
-            )
+            if self.use_runkv and self.kv_offload_config.h2d_copy_mode == "ce_pipeline":
+                tensor = _allocate_ce_cpu_cache(kv_cache_tensor.size)
+            else:
+                tensor = torch.zeros(
+                    kv_cache_tensor.size,
+                    dtype=torch.int8,
+                    device=paging_tensor_device,
+                    pin_memory=should_pin,
+                )
             for layer_name in kv_cache_tensor.shared_by:
                 kv_cache_raw_tensors[layer_name] = tensor
 
@@ -9502,6 +9805,16 @@ class GPUModelRunner(
             )
 
         if self.use_runkv:
+            if self.kv_offload_config.h2d_copy_mode == "ce_pipeline":
+                for tensor in kv_caches.values():
+                    if (
+                        tensor.ndim < 2
+                        or tensor.shape[0] != 2
+                        or not tensor.is_contiguous()
+                    ):
+                        raise ValueError(
+                            "ce_pipeline requires contiguous [2, blocks, ...] KV"
+                        )
             kv_buffer_raw_tensors = self._allocate_kv_buffer_tensors(
                 kv_cache_config, self.kv_offload_config
             )
@@ -9574,6 +9887,10 @@ class GPUModelRunner(
                     h2d_copy_mode=getattr(
                         self.kv_offload_config, "h2d_copy_mode", "segment"
                     ),
+                    ce_backend=self._ce_backend,
+                    ce_shared_buffers=self._ce_shared_buffers,
+                    ce_initial_event=self._ce_initial_event,
+                    ce_timeout_s=self.kv_offload_config.ce_timeout_s,
                 )
                 self.paged_block_mappers.append(mapper)
                 self.paged_dirty_blocks.append(set())
@@ -9632,6 +9949,13 @@ class GPUModelRunner(
                     break
 
     def initialize_kv_cache(self, kv_cache_config: KVCacheConfig) -> None:
+        try:
+            self._initialize_kv_cache(kv_cache_config)
+        except BaseException:
+            self._close_runkv_ce_after_error()
+            raise
+
+    def _initialize_kv_cache(self, kv_cache_config: KVCacheConfig) -> None:
         """
         Initialize KV cache based on `kv_cache_config`.
         Args:
@@ -9639,9 +9963,12 @@ class GPUModelRunner(
             cache size of each layer
         """
         kv_cache_config = deepcopy(kv_cache_config)
+        self._validate_ce_scope(kv_cache_config)
+        self.close_runkv_ce_backend()
         self.kv_cache_config = kv_cache_config
         self.may_add_encoder_only_layers_to_kv_cache_config()
         self.maybe_add_kv_sharing_layers_to_kv_cache_groups(kv_cache_config)
+        self._validate_ce_scope(kv_cache_config)
 
         total_blocks = kv_cache_config.num_blocks
         total_bytes = sum(tensor.size for tensor in kv_cache_config.kv_cache_tensors)

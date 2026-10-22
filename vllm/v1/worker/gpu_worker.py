@@ -116,6 +116,9 @@ class Worker(WorkerBase):
         self.use_v2_model_runner = envs.VLLM_USE_V2_MODEL_RUNNER
 
     def sleep(self, level: int = 1) -> None:
+        config = self.vllm_config.kv_offload_config
+        if config.enabled and config.h2d_copy_mode == "ce_pipeline":
+            raise ValueError("ce_pipeline does not support sleep or wake_up")
         from vllm.device_allocator.cumem import CuMemAllocator
 
         free_bytes_before_sleep = torch.cuda.mem_get_info()[0]
@@ -140,6 +143,9 @@ class Worker(WorkerBase):
         )
 
     def wake_up(self, tags: list[str] | None = None) -> None:
+        config = self.vllm_config.kv_offload_config
+        if config.enabled and config.h2d_copy_mode == "ce_pipeline":
+            raise ValueError("ce_pipeline does not support sleep or wake_up")
         from vllm.device_allocator.cumem import CuMemAllocator
 
         allocator = CuMemAllocator.get_instance()
@@ -1031,6 +1037,8 @@ class Worker(WorkerBase):
 
     def shutdown(self) -> None:
         if runner := getattr(self, "model_runner", None):
+            if hasattr(runner, "close_runkv_ce_backend"):
+                runner.close_runkv_ce_backend()
             runner.ensure_kv_transfer_shutdown()
         if self.profiler is not None:
             self.profiler.shutdown()
