@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sqlite3
 from collections import defaultdict
@@ -710,11 +711,22 @@ def _decode_only_step_summaries(flat_records: list[dict]) -> dict[int, dict]:
 
     decode_only: dict[int, dict] = {}
     for step, record in by_step.items():
+        try:
+            scheduled_tokens = float(record.get("total_scheduled_tokens"))
+        except (TypeError, ValueError):
+            continue
+        if (
+            not math.isfinite(scheduled_tokens)
+            or scheduled_tokens <= 0
+            or not scheduled_tokens.is_integer()
+        ):
+            continue
         phase = record.get("phase") or record.get("inference_phase")
         if phase is not None:
-            is_decode_only = (
-                str(phase).lower().replace("-", "_") == "decode_only"
-            )
+            is_decode_only = str(phase).lower().replace("-", "_") in {
+                "decode",
+                "decode_only",
+            }
         else:
             prefill_tokens = next(
                 (
@@ -843,45 +855,24 @@ def analyze_decode_throughput(
 ) -> None:
     rpt.h1("DECODE THROUGHPUT (DECODE-ONLY MODEL STEPS)")
     if decode_tokens is not None:
-        total_tokens = decode_tokens
-        token_source = "explicit --decode-tokens"
-        throughput_header = "decode_tok/s"
+        rpt.row(f"  Whole-run output count: {decode_tokens} (explicit --decode-tokens)")
     elif num_prompts is not None and max_tokens is not None:
-        total_tokens = num_prompts * max_tokens
-        token_source = (
-            f"configured output budget: {num_prompts} prompts x "
-            f"{max_tokens} max tokens"
-        )
-        throughput_header = (
-            "decode_tok/s" if fixed_output_length else "budget_tok/s_ub"
-        )
-    else:
         rpt.row(
-            "  NOT AVAILABLE - pass --num-prompts and --max-tokens "
-            "(or --decode-tokens) to compute throughput."
+            f"  Whole-run output budget: {num_prompts * max_tokens} "
+            f"({num_prompts} prompts x {max_tokens} max tokens)"
         )
-        return
-
-    rpt.row(f"  decode tokens: {total_tokens} ({token_source})")
-    if decode_tokens is None and fixed_output_length:
-        rpt.row(
-            "  Fixed-length generation is enabled (ignore_eos=True); "
-            "the configured output budget is the actual token count."
-        )
-    elif decode_tokens is None:
-        rpt.row(
-            "  Upper bound only: this trace did not persist final output "
-            "token counts and requests could terminate early at EOS."
-        )
+        if fixed_output_length:
+            rpt.row("  Fixed output length: the budget is the whole-run output count.")
+        else:
+            rpt.row("  Output budget is an upper bound; requests may end at EOS.")
 
     rpt.row(
         "  Denominator: sum of decode-only model-step NVTX durations; "
         "mixed prefill/decode steps are excluded."
     )
     rpt.row(
-        "  WARNING: with chunked prefill, decode tokens generated inside "
-        "mixed steps are counted by the configured budget but their time "
-        "is not; prefer the window-consistent metrics below."
+        "  Numerator: tokens actually scheduled in those same steps. "
+        "Whole-run output counts/budgets above are reference information only."
     )
     rows: list[list[Any]] = []
     window_rows: list[list[Any]] = []
@@ -891,7 +882,7 @@ def analyze_decode_throughput(
     ):
         stats = extract_decode_only_step_stats(nvtx, flat)
         if stats is None or stats["duration_s"] <= 0:
-            rows.append([label, "N/A", "N/A", "N/A", "N/A"])
+            rows.append([label] + ["N/A"] * 5)
             window_rows.append([label] + ["N/A"] * 7)
         else:
             seconds = float(stats["duration_s"])
@@ -901,7 +892,8 @@ def analyze_decode_throughput(
                     stats["step_count"],
                     stats["step_ranges"],
                     f"{seconds:.6f}",
-                    f"{total_tokens / seconds:.3f}",
+                    stats["scheduled_tokens"],
+                    f"{stats['scheduled_tokens'] / seconds:.3f}",
                 ]
             )
             window_tokens = int(stats["scheduled_tokens"])
@@ -924,7 +916,7 @@ def analyze_decode_throughput(
                 ]
             )
     rpt.table(
-        ["system", "steps", "ranges", "decode_s", throughput_header],
+        ["system", "steps", "ranges", "decode_s", "decode_tokens", "decode_tok/s"],
         rows,
         col_width=16,
     )
@@ -2917,8 +2909,8 @@ def main() -> None:
         type=int,
         default=None,
         help=(
-            "Explicit generated decode-token count. Overrides "
-            "--num-prompts * --max-tokens for throughput calculation."
+            "Whole-run generated output count for reference only. Overrides "
+            "--num-prompts * --max-tokens, not the decode-only numerator."
         ),
     )
     ap.add_argument(

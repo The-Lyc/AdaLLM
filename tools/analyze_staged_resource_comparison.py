@@ -48,6 +48,28 @@ class RunInputs:
     mfu_flat: list[Path]
     pressure_logs: list[Path]
     sqlite_paths: list[Path] = field(default_factory=list)
+    resource_config: dict[str, Any] = field(default_factory=dict)
+
+
+def _effective_resource_config(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Resolve wrapper defaults followed by the recorded child CLI overrides."""
+    prefix = "resource_pressure_"
+    config = {
+        key.removeprefix(prefix): value
+        for key, value in manifest.items()
+        if key.startswith(prefix)
+    }
+    argv = manifest.get("passthrough_args", [])
+    for index, token in enumerate(argv):
+        option, separator, value = token.partition("=")
+        if not option.startswith("--resource-pressure-"):
+            continue
+        if not separator:
+            if index + 1 >= len(argv) or argv[index + 1].startswith("--"):
+                raise ValueError(f"Missing manifest passthrough value: {option}")
+            value = argv[index + 1]
+        config[option.removeprefix("--resource-pressure-").replace("-", "_")] = value
+    return config
 
 
 def _expand_patterns(patterns: list[str]) -> list[Path]:
@@ -103,6 +125,7 @@ def _discover_run_inputs(system: str, run_dirs: list[str]) -> list[RunInputs]:
                 mfu_flat=mfu_flat,
                 pressure_logs=sorted(run_dir.glob("pressure*.csv")),
                 sqlite_paths=sorted(run_dir.glob("*.sqlite")),
+                resource_config=_effective_resource_config(manifest),
             )
         )
     return runs
@@ -264,14 +287,74 @@ def _load_mfu_step_records(paths: list[Path]) -> dict[int, dict[str, Any]]:
     return by_step
 
 
+def _normalize_resource_steps(
+    records: list[dict[str, Any]], config: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Support both explicit legacy stages and current controller records."""
+    pattern = sorted(
+        tuple(float(value) for value in term.split(":"))
+        for term in str(config.get("pattern") or "").split(",")
+        if term.strip()
+    )
+    if any(len(stage) != 2 or not all(map(math.isfinite, stage)) for stage in pattern):
+        raise ValueError("Invalid resource pressure pattern in manifest")
+    normalized = []
+    previous_target = None
+    inferred_stage = -1
+    for original in records:
+        record = dict(original)
+        step = int(record.get("resource_pressure_step", record.get("step", 0)))
+        record["resource_pressure_step"] = step
+        kind = record.get("kind", config.get("kind"))
+        target = record.get("resource_target", record.get("target"))
+        unit = "GB/s" if kind == "io" else "%" if kind == "sm" else None
+        if not record.get("resource_stage"):
+            if record.get("resource_stage_id") is not None:
+                stage_index = int(record["resource_stage_id"])
+            elif pattern:
+                clock = config.get("clock", "step")
+                position = (
+                    float(step)
+                    if clock == "step"
+                    else _safe_float(record.get("step_start_s"))
+                )
+                if position is None:
+                    raise ValueError("Time-based resource stages need step_start_s")
+                stage_index = 0
+                for index, (start, _) in enumerate(pattern):
+                    if position >= start:
+                        stage_index = index
+                if target is None:
+                    target = pattern[stage_index][1]
+            else:
+                # Manual inputs may lack a manifest. Preserve repeated A/B/A
+                # transitions as separate stages instead of grouping by target.
+                if inferred_stage < 0 or target != previous_target:
+                    inferred_stage += 1
+                previous_target = target
+                stage_index = inferred_stage
+            record["resource_stage"] = f"S{stage_index + 1}"
+        record["resource_target"] = target
+        record.setdefault("resource_target_unit", unit)
+        if record.get("step_wall_s") is None:
+            start = _safe_float(record.get("step_start_s"))
+            end = _safe_float(record.get("step_end_s"))
+            if start is not None and end is not None and end >= start:
+                record["step_wall_s"] = end - start
+        normalized.append(record)
+    return normalized
+
+
 def analyze_run(inputs: RunInputs, skip_warmup_steps: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     step_records = [
         record
-        for record in _load_jsonl(inputs.step_logs)
+        for record in _normalize_resource_steps(
+            _load_jsonl(inputs.step_logs), inputs.resource_config
+        )
         if int(record.get("resource_pressure_step", record.get("step", 0)) or 0)
         >= skip_warmup_steps
     ]
-    mfu_steps = _load_mfu_step_records(inputs.mfu_steps)
+    mfu_steps = _mfu_step_records_for_run(inputs)
     flat_metrics = _build_step_layer_metrics(_load_jsonl(inputs.mfu_flat))
     pressure_records = _load_pressure(inputs.pressure_logs)
 
@@ -349,6 +432,7 @@ def analyze_run(inputs: RunInputs, skip_warmup_steps: int) -> tuple[list[dict[st
         "pressure_sample_count": len(pressure_records),
         "pressure_target_mean": _mean([v for v in pressure_targets if v is not None]),
         "pressure_actual_mean": _mean([v for v in pressure_actuals if v is not None]),
+        "effective_resource_config": inputs.resource_config,
     }
     return rows, run_summary
 
@@ -568,10 +652,15 @@ def _write_summary_md(
         lines.append("## Decode Throughput (decode-only nsys steps)")
         lines.append("")
         lines.append(
-            "| system | total tokens | marker | decode-only steps | ranges | "
-            "decode-only time (s) | tokens/s |"
+            "Throughput uses scheduled tokens from the timed decode-only steps. "
+            "Whole-run output counts/budgets are shown only for reference."
         )
-        lines.append("|---|---:|---|---:|---|---:|---:|")
+        lines.append("")
+        lines.append(
+            "| system | output count/budget | marker | decode-only steps | ranges | "
+            "decode-only tokens | decode-only time (s) | tokens/s |"
+        )
+        lines.append("|---|---:|---|---:|---|---:|---:|---:|")
         for row in throughput_rows:
             lines.append(
                 "| "
@@ -580,6 +669,7 @@ def _write_summary_md(
                 f"{row.get('step_marker') or '—'} | "
                 f"{_format_value(row.get('decode_only_step_count'))} | "
                 f"{row.get('decode_only_step_ranges') or '—'} | "
+                f"{_format_value(row.get('decode_only_scheduled_tokens'))} | "
                 f"{_format_value(row.get('decode_only_step_time_s'))} | "
                 f"{_format_value(row.get('decode_throughput_tokens_per_s'))} |"
             )
@@ -640,9 +730,17 @@ def _is_decode_only_step(record: dict[str, Any]) -> bool:
     non-speculative benchmark configuration, one scheduled token per request
     is the decode-only signature.
     """
+    total_tokens = _safe_float(record.get("total_scheduled_tokens"))
+    if (
+        total_tokens is None
+        or not math.isfinite(total_tokens)
+        or total_tokens <= 0
+        or not total_tokens.is_integer()
+    ):
+        return False
     phase = record.get("phase") or record.get("inference_phase")
     if phase is not None:
-        return str(phase).lower().replace("-", "_") == "decode_only"
+        return str(phase).lower().replace("-", "_") in {"decode", "decode_only"}
 
     for key in ("num_prefill_tokens", "prefill_scheduled_tokens"):
         prefill_tokens = _safe_float(record.get(key))
@@ -650,14 +748,12 @@ def _is_decode_only_step(record: dict[str, Any]) -> bool:
             decode_tokens = _safe_float(
                 record.get("num_decode_tokens", record.get("decode_scheduled_tokens"))
             )
-            total_tokens = _safe_float(record.get("total_scheduled_tokens"))
             has_decode = (
                 decode_tokens is not None and decode_tokens > 0
             ) or (total_tokens is not None and total_tokens > 0)
             return prefill_tokens == 0 and has_decode
 
     num_reqs = _safe_float(record.get("num_reqs"))
-    total_tokens = _safe_float(record.get("total_scheduled_tokens"))
     return (
         num_reqs is not None
         and num_reqs > 0
@@ -668,8 +764,6 @@ def _is_decode_only_step(record: dict[str, Any]) -> bool:
 
 def _mfu_step_records_for_run(run: RunInputs) -> dict[int, dict[str, Any]]:
     records = _load_mfu_step_records(run.mfu_steps)
-    if records:
-        return records
 
     # Manual/legacy invocations sometimes provide only the flat MFU JSONL.
     # Every layer row repeats the step-level scheduling fields, so one row per
@@ -699,13 +793,13 @@ def _format_step_ranges(step_ids: list[int]) -> str | None:
 def _query_decode_only_steps_ns(
     sqlite_path: Path,
     decode_step_ids: list[int],
-) -> tuple[int, int, int, int, str] | None:
+) -> tuple[int, int, int, list[int], str] | None:
     """Return timing for the selected decode-only model steps.
 
     The first field is the *sum* of the selected NVTX durations, not the span
     between their endpoints.  Decode-only intervals can be interrupted by a
     later mixed prefill/decode step when another waiting request is admitted.
-    The remaining fields are ``min_start``, ``max_end``, matched count, and
+    The remaining fields are ``min_start``, ``max_end``, matched step IDs, and
     marker label.
     """
     if not sqlite_path.exists():
@@ -737,6 +831,8 @@ def _query_decode_only_steps_ns(
             by_step: dict[int, tuple[int, int]] = {}
             if marker == "step_*":
                 for text, start, end in rows:
+                    if end <= start:
+                        continue
                     match = re.fullmatch(r"step_(\d+)", str(text or ""))
                     if match is None:
                         continue
@@ -754,11 +850,11 @@ def _query_decode_only_steps_ns(
                 by_step = {
                     step: (int(row[1]), int(row[2]))
                     for step, row in enumerate(rows)
+                    if row[2] > row[1]
                 }
 
-            intervals = [
-                by_step[step] for step in selected_steps if step in by_step
-            ]
+            matched_steps = [step for step in selected_steps if step in by_step]
+            intervals = [by_step[step] for step in matched_steps]
             if not intervals:
                 continue
             total_duration_ns = sum(end - start for start, end in intervals)
@@ -766,7 +862,7 @@ def _query_decode_only_steps_ns(
                 total_duration_ns,
                 min(start for start, _ in intervals),
                 max(end for _, end in intervals),
-                len(intervals),
+                matched_steps,
                 marker,
             )
     finally:
@@ -780,11 +876,10 @@ def _decode_throughput_for_run(
     total_tokens: int | None,
     sqlite_override: Path | None = None,
 ) -> dict[str, Any]:
-    """Compute decode throughput from decode-only nsys steps + token count.
+    """Compute throughput using tokens scheduled in the timed decode-only steps.
 
-    ``total_tokens`` is the *total decode token count* for the whole run
-    (typically ``num_prompts * max_tokens``). When sqlite or total_tokens is
-    missing, the corresponding fields come back as ``None``.
+    ``total_tokens`` is a whole-run output count/budget kept for reference;
+    it includes tokens from excluded mixed steps and is never the numerator.
     """
     sqlite_path: Path | None = sqlite_override
     if sqlite_path is None and run.sqlite_paths:
@@ -800,6 +895,7 @@ def _decode_throughput_for_run(
         "decode_only_step_count": None,
         "decode_only_step_ranges": None,
         "decode_only_scheduled_tokens": None,
+        "unmatched_decode_steps": None,
         "first_step_start_ns": None,
         "last_step_end_ns": None,
         "decode_window_s": None,
@@ -817,22 +913,25 @@ def _decode_throughput_for_run(
     timing = _query_decode_only_steps_ns(sqlite_path, decode_steps)
     if timing is None:
         return record
-    duration_ns, start_ns, end_ns, step_count, marker = timing
+    duration_ns, start_ns, end_ns, matched_steps, marker = timing
     window_s = duration_ns / 1e9
     record["step_marker"] = marker
     record["first_step_start_ns"] = start_ns
     record["last_step_end_ns"] = end_ns
-    record["step_count"] = step_count
-    record["decode_only_step_count"] = step_count
-    record["decode_only_step_ranges"] = _format_step_ranges(decode_steps)
+    record["step_count"] = len(matched_steps)
+    record["decode_only_step_count"] = len(matched_steps)
+    record["decode_only_step_ranges"] = _format_step_ranges(matched_steps)
+    record["unmatched_decode_steps"] = sorted(set(decode_steps) - set(matched_steps))
     record["decode_only_scheduled_tokens"] = sum(
         int(float(mfu_steps[step].get("total_scheduled_tokens", 0) or 0))
-        for step in decode_steps
+        for step in matched_steps
     )
     record["decode_window_s"] = window_s
     record["decode_only_step_time_s"] = window_s
-    if total_tokens is not None and window_s > 0:
-        record["decode_throughput_tokens_per_s"] = total_tokens / window_s
+    if window_s > 0:
+        record["decode_throughput_tokens_per_s"] = (
+            record["decode_only_scheduled_tokens"] / window_s
+        )
     return record
 
 
@@ -868,10 +967,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", default="exp_results/analysis/staged_resource")
     parser.add_argument("--skip-warmup-steps", type=int, default=1)
     # Decode-throughput inputs. Sqlite paths are optional — when omitted, the
-    # script auto-picks the newest *.sqlite under each run_dir. Token totals
-    # come from the inference config; pass either ``--total-decode-tokens``
-    # directly or the (num_prompts, max_tokens) pair. MFU scheduling metadata
-    # identifies decode-only steps, whose NVTX durations form the denominator.
+    # script auto-picks the newest *.sqlite under each run_dir. MFU scheduling
+    # metadata supplies both decode-only step IDs and their token counts.
+    # Whole-run output totals are optional reference information only.
     parser.add_argument("--runkv-sqlite", nargs="*", default=[])
     parser.add_argument("--tightllm-sqlite", nargs="*", default=[])
     parser.add_argument("--dryrun-sqlite", nargs="*", default=[])
@@ -879,7 +977,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--num-prompts",
         type=int,
         default=None,
-        help="Number of inference prompts; combined with --max-tokens to derive total decode tokens.",
+        help="Prompt count; with --max-tokens gives the reference output budget.",
     )
     parser.add_argument(
         "--max-tokens",
@@ -891,7 +989,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--total-decode-tokens",
         type=int,
         default=None,
-        help="Total decode tokens for the run; overrides --num-prompts * --max-tokens when set.",
+        help=(
+            "Whole-run output count for reference only; overrides "
+            "--num-prompts * --max-tokens, not the decode-only numerator."
+        ),
     )
     return parser
 
@@ -949,7 +1050,7 @@ def main() -> None:
     stage_rows = _aggregate_stage_rows(all_stage_rows)
     comparison_rows = _derive_comparison_rows(stage_rows)
 
-    # ── Decode throughput from nsys sqlite + token-count CLI ────────────────
+    # Decode throughput from nsys + MFU; optional whole-run output reference.
     if args.total_decode_tokens is not None:
         total_tokens = args.total_decode_tokens
     elif args.num_prompts is not None and args.max_tokens is not None:
