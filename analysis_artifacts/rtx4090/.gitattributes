@@ -1,3 +1,4 @@
-# Retain the original CSV bytes used by the capture manifests.
-raw/ce/*/samples.csv -text whitespace=cr-at-eol
+# Keep raw file checksums stable across checkout platforms.
+raw/** -text
+raw/ce/*/samples.csv whitespace=cr-at-eol
 raw/**/*.zip binary

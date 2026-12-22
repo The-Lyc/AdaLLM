@@ -1,0 +1,17 @@
+model,regime,context,variant,observations,mean_abs_ms
+opt-2.7b,io,1k,adallm,4402,1.705364
+opt-2.7b,io,1k,tightllm,4402,16.526607
+opt-2.7b,io,2k,adallm,2914,3.315018
+opt-2.7b,io,2k,tightllm,2914,21.734061
+opt-2.7b,io,4k,adallm,2914,3.675165
+opt-2.7b,io,4k,tightllm,2914,21.958041
+opt-2.7b,io,8k,adallm,2883,4.014175
+opt-2.7b,io,8k,tightllm,2883,21.664647
+opt-2.7b,stable,1k,adallm,2418,0.609356
+opt-2.7b,stable,1k,tightllm,2418,0.742032
+opt-2.7b,stable,2k,adallm,2914,0.900858
+opt-2.7b,stable,2k,tightllm,2914,1.622909
+opt-2.7b,stable,4k,adallm,2914,1.089482
+opt-2.7b,stable,4k,tightllm,2914,2.349516
+opt-2.7b,stable,8k,adallm,2883,1.206618
+opt-2.7b,stable,8k,tightllm,2883,3.940503

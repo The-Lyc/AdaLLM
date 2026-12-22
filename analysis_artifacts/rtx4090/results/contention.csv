@@ -1,0 +1,9 @@
+model,regime,context,variant,workers,observations,mean_signed_ms
+opt-2.7b,io,1k,tightllm,1,496,9.290151
+opt-2.7b,io,1k,tightllm,2,3441,18.977347
+opt-2.7b,sm,1k,tightllm,1,496,-10.920422
+opt-2.7b,sm,1k,tightllm,2,3441,-22.422678
+opt-6.7b,io,1k,tightllm,1,496,19.451220
+opt-6.7b,io,1k,tightllm,2,3441,35.931066
+opt-6.7b,sm,1k,tightllm,1,496,-14.230007
+opt-6.7b,sm,1k,tightllm,2,3441,-29.764443
