@@ -1054,6 +1054,7 @@ def test_sync_runkv_step_end_state_syncs_offload_and_hs_when_enabled() -> None:
     runner = GPUModelRunner.__new__(GPUModelRunner)
     runner.use_runkv = True
     runner.layer_recompute_enabled = True
+    runner._ce_backend = None
     runner._sync_all_runkv_offloads = Mock()
     runner.layer_recompute_manager = Mock()
 
