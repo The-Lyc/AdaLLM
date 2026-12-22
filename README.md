@@ -49,29 +49,21 @@ and **4,230 copy-engine trials**. The [full-system ablations](analysis_artifacts
 used per-segment copies (`segment`). The [copy-engine microbenchmark](analysis_artifacts/rtx4090/results/ce.csv)
 isolates batch publication and pipelined execution.
 
-## Recompute the RTX 4090 tables
+## Reproduce Figure 14(b)
 
-With Git and Python 3.10+ you can verify the data and regenerate the tables
-on a CPU. No model weights, CUDA installation or Python packages are required.
+1. **Prepare the workload.** Follow the [GPU setup guide](docs/adallm_quickstart.md)
+   and select the first case in the [OPT-2.7B I/O preset](configs/staged_resource_benchmark_opt_2.7b_io.json).
+   It uses 32 requests, the 1K prompt setting and 128 output tokens per request.
+2. **Run both systems separately.** Keep the same `segment` backend. The
+   [staged experiment](docs/adallm_quickstart.md#repeat-the-io-contention-experiment)
+   adds one transfer worker at step 16 and another at step 32. Only the
+   TightLLM baseline needs an offline profile.
+3. **Compare the logs.** In each flat layer trace, skip step 0 and null
+   measurements. Average the absolute values of `imbalance_ms`. Compare with
+   the [reference values](analysis_artifacts/rtx4090/results/imbalance.csv).
 
-```bash
-git clone https://github.com/The-Lyc/AdaLLM.git
-cd AdaLLM
-python3 analysis_artifacts/rtx4090/reproduce.py
-```
-
-[Decode throughput](analysis_artifacts/rtx4090/results/throughput.csv) ·
-[Mean absolute imbalance](analysis_artifacts/rtx4090/results/imbalance.csv) ·
-[Planning stability](analysis_artifacts/rtx4090/results/planning.csv) ·
-[Checksums](analysis_artifacts/rtx4090/SHA256SUMS)
-
-## Run inference
-
-Follow the [build and inference guide](docs/adallm_quickstart.md) for
-[OPT-2.7B](docs/adallm_quickstart.md#opt-27b) or
-[Llama 2 7B](docs/adallm_quickstart.md#llama-2-7b). Both examples use one
-GPU and enable the feedback controller, state machine and asynchronous
-planning. With the observation scripts, set `DRY_RUN=0` to apply decisions.
+Without a GPU, follow the [archived-run walkthrough](analysis_artifacts/rtx4090/README.md#check-figure-14-using-the-archived-runs)
+to check the same two bars from the original measurements.
 
 The source keeps the **RunKV** name for runtime options, scripts and trace
 fields. Start with the [benchmark presets](configs), [Llama 2 guide](docs/runkv_llama2.md)

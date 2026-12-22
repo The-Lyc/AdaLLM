@@ -33,20 +33,12 @@ AdaLLM 基于 [vLLM](https://github.com/vllm-project/vllm)，在解码过程中*
 
 本次公开的是 [RTX 4090 数据](analysis_artifacts/rtx4090/README.md)，包含 **98 次推理实验**和 **4,230 条复制引擎微基准测量**。[系统消融实验](analysis_artifacts/rtx4090/results/ablation.csv)中的完整配置使用 `segment` 逐段传输。[复制引擎微基准](analysis_artifacts/rtx4090/results/ce.csv)单独测量了批量提交和流水执行的影响。论文跨平台的平均提升还包含 A800 的结果。
 
-## 在 CPU 上复算
+## 复现图 14(b) 的 1K 实验
 
-只需 Git 和 Python 3.10 或更高版本。脚本会核对原始文件的校验值，重新计算各项指标并比对已提交的表格。无需模型权重、CUDA 或第三方 Python 包。
+1. **准备负载。** 按[编译与推理指南](docs/adallm_quickstart.md)准备单卡环境，选取 [OPT-2.7B I/O 配置](configs/staged_resource_benchmark_opt_2.7b_io.json)中的第一组参数。使用 32 个请求、1K 提示长度设置，每个请求生成 128 个 token。
+2. **分别运行两个系统。** AdaLLM 和 TightLLM 都使用 `segment` 搬运 KV。按[分阶段实验步骤](docs/adallm_quickstart.md#repeat-the-io-contention-experiment)，在第 16 步和第 32 步各增加一个后台传输进程。只有 TightLLM 需要离线性能参数。
+3. **对照结果。** 分别打开两份逐层日志，跳过第 0 步和空值，对每个 `imbalance_ms` 先取绝对值再求平均，与[参考结果](analysis_artifacts/rtx4090/results/imbalance.csv)对照。
 
-```bash
-git clone https://github.com/The-Lyc/AdaLLM.git
-cd AdaLLM
-python3 analysis_artifacts/rtx4090/reproduce.py
-```
-
-[解码吞吐量](analysis_artifacts/rtx4090/results/throughput.csv) · [平均绝对时间差](analysis_artifacts/rtx4090/results/imbalance.csv) · [规划稳定性](analysis_artifacts/rtx4090/results/planning.csv) · [校验值](analysis_artifacts/rtx4090/SHA256SUMS)
-
-## 在 GPU 上运行
-
-[编译与推理指南](docs/adallm_quickstart.md)提供了 [OPT-2.7B](docs/adallm_quickstart.md#opt-27b) 和 [Llama 2 7B](docs/adallm_quickstart.md#llama-2-7b) 两个单卡示例，开启反馈控制、状态机和异步规划。使用观测脚本时，需要设置 `DRY_RUN=0` 才会将反馈决策应用到实际执行中。
+没有 GPU 也可以按[原始数据核对步骤](analysis_artifacts/rtx4090/README.md#check-figure-14-using-the-archived-runs)，用已公开的两份日志复算这组柱高。
 
 源码、脚本及日志字段保留了 **RunKV** 这一项目早期名称。当前控制器和计划选择规则见[实现说明](docs/adallm_quickstart.md#implementation-notes)。更多用法见[实验预设](configs)、[Llama 2 中文指南](docs/runkv_llama2.md)和[实验记录](docs/runkv_test_history.md)。本项目沿用 vLLM 的 [Apache 2.0 许可证](LICENSE)。

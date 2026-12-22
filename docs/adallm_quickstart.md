@@ -1,8 +1,9 @@
 # Running AdaLLM
 
-Start with [the archived RTX 4090 data](../analysis_artifacts/rtx4090/README.md)
-if you only want to recompute the measurements. Running new inference requires
-a CUDA GPU, host RAM for KV and hidden states, and local model weights.
+To check the paper's numbers without a GPU, follow the
+[Figure 14 walkthrough](../analysis_artifacts/rtx4090/README.md#check-figure-14-using-the-archived-runs).
+For a new experiment, build the fork, try two short requests, then
+[repeat the I/O contention experiment](#repeat-the-io-contention-experiment).
 
 ## Build the fork
 
@@ -12,7 +13,8 @@ The inherited vLLM CMake configuration lists PyTorch 2.9.1 and may warn about
 the version difference. Keep PyTorch and the compiled extensions in the same
 environment.
 
-Run these commands from the repository root. Install a CUDA toolkit with
+Clone [The-Lyc/AdaLLM](https://github.com/The-Lyc/AdaLLM) and change into
+the repository root. Install a CUDA toolkit with
 `nvcc`, a compatible NVIDIA driver, Git, a C++ compiler and `uv` first.
 Set `TORCH_CUDA_ARCH_LIST` for your GPU. The example targets the RTX 4090.
 
@@ -31,22 +33,6 @@ uv pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 \
 python -m pip install -r requirements/build.txt
 VLLM_TARGET_DEVICE=cuda NVCC_THREADS=1 python -m pip install -e . --no-build-isolation
 python setup_runkv.py build_ext --inplace --no-copy-to-site
-```
-
-Check that Python resolves the fork and its native modules.
-
-```bash
-python - <<'PY'
-import torch
-import vllm
-import vllm._C
-import vllm._moe_C
-import runkv_kernels
-
-print(vllm.__file__)
-print(torch.cuda.get_device_name(0))
-print(runkv_kernels.batch_copy_blocks)
-PY
 ```
 
 ## Run two short requests
@@ -95,31 +81,47 @@ budget or adjust the staging capacity for larger workloads.
 
 ### Inspect the feedback
 
-The runner prints an imbalance summary and writes a step trace and a flat
-layer trace. Inspect the latter with the following snippet.
+1. Open the `*.flat.jsonl` file in the output directory printed by the runner.
+2. Group by `step` and inspect `layer_idx`. The tested 32-layer checkpoints
+   each produced 256 layer records across eight engine steps. The first layer
+   has no preceding overlap interval, leaving 248 feedback observations.
+3. Compare `controller_update.sm_state` and `controller_update.budget_after`
+   with `replay_token_count`. The budget is a target in blocks. The token
+   count measures how much work actually ran at that layer.
 
-```bash
-python - <<'PY'
-import json
-import os
-from collections import Counter
-from pathlib import Path
+## Repeat the IO contention experiment
 
-for file in sorted(Path(os.environ["OUTPUT_DIR"]).glob("*.flat.jsonl")):
-    with file.open() as stream:
-        rows = [json.loads(line) for line in stream]
-    updates = [r["controller_update"] for r in rows if r["controller_update"]]
-    print(file.name, len(rows), "layer records")
-    print(Counter(u["sm_state"] for u in updates))
-    print("Max replay tokens", max(r["replay_token_count"] for r in rows))
-PY
-```
+This is the 1K pair from Figure 14(b). The original run used an RTX 4090,
+47.9 GiB of host memory for KV and hidden states, and three staging buffers.
+Allow additional host memory for loading weights and running the benchmark.
+The archived preset also uses NVIDIA Nsight Systems for the timing export.
 
-The tested 32-layer checkpoints each produced 256 layer records across
-eight engine steps. The first layer has no preceding overlap interval, leaving
-248 feedback observations. State counts and replay budgets vary with load.
-For a given layer, inspect `replay_token_count` for executed work and
-`controller_update` for the controller target.
+1. **Prepare the workload.** Start in a fresh shell with the build environment
+   active. Copy the [OPT-2.7B I/O preset](../configs/staged_resource_benchmark_opt_2.7b_io.json)
+   to a working JSON file. Set `defaults.model` to your OPT-2.7B checkpoint
+   and keep the first entry in `tests` for the 1K case. It requests 32 prompts,
+   1,000 repetitions of `replay` per prompt and 128 output tokens per request.
+2. **Prepare the baseline.** Set `defaults.tightllm_profile` to the
+   [archived OPT-2.7B profile](../analysis_artifacts/rtx4090/raw/baselines/tightllm-opt-2.7b-8k.json)
+   for the recorded setup, or profile your own testbed for a new comparison.
+   Only TightLLM needs this input.
+3. **Match the two runs.** Use `segment` for both transfer paths. Keep the
+   preset's `concentrate` allocation for AdaLLM and `spread` for TightLLM.
+   Leave pressure in `process` mode with the recorded step schedule
+   `0:24,16:12,32:8`. This starts with no background transfers, then adds one
+   worker at step 16 and a second at step 32. The bandwidth targets determine
+   worker counts and do not guarantee a measured bandwidth.
+4. **Collect the traces.** Pass your working JSON file as the positional
+   argument to the existing `scripts/run_staged_resource_benchmark_batch.py`
+   benchmark. Preview the settings with `--dry-run`, then omit that flag to
+   run the two systems separately. The benchmark activates feedback and the
+   state machine for AdaLLM. Check the run manifests and `resource_steps.jsonl`
+   for each system.
+5. **Measure the gap.** For each system's flat layer trace, exclude step 0
+   and null `imbalance_ms` values. Average the absolute values of the
+   remaining samples. The [reference table](../analysis_artifacts/rtx4090/results/imbalance.csv)
+   reports 1.71 ms for AdaLLM and 16.53 ms for TightLLM. Timing varies with
+   the hardware, software stack and competing workloads.
 
 ## Choose a transfer path
 
