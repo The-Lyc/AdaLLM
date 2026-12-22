@@ -1,85 +1,80 @@
-<!-- markdownlint-disable MD001 MD041 -->
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/vllm-project/vllm/main/docs/assets/logos/vllm-logo-text-dark.png">
-    <img alt="vLLM" src="https://raw.githubusercontent.com/vllm-project/vllm/main/docs/assets/logos/vllm-logo-text-light.png" width=55%>
-  </picture>
-</p>
+# AdaLLM
 
-<h3 align="center">
-Easy, fast, and cheap LLM serving for everyone
-</h3>
+**Profiling-Free Adaptive KV-Offloading System for Memory-Constrained LLM Inference**
 
-<p align="center">
-| <a href="https://docs.vllm.ai"><b>Documentation</b></a> | <a href="https://blog.vllm.ai/"><b>Blog</b></a> | <a href="https://arxiv.org/abs/2309.06180"><b>Paper</b></a> | <a href="https://x.com/vllm_project"><b>Twitter/X</b></a> | <a href="https://discuss.vllm.ai"><b>User Forum</b></a> | <a href="https://slack.vllm.ai"><b>Developer Slack</b></a> |
-</p>
+[简体中文](README.zh-CN.md) · [Quick start](docs/adallm_quickstart.md) · [RTX 4090 data](analysis_artifacts/rtx4090/README.md) · [Run index](analysis_artifacts/rtx4090/results/runs.csv)
 
-🔥 We have built a vllm website to help you get started with vllm. Please visit [vllm.ai](https://vllm.ai) to learn more.
-For events, please visit [vllm.ai/events](https://vllm.ai/events) to join us.
+AdaLLM is a research fork of [vLLM](https://github.com/vllm-project/vllm) that
+adapts KV-cache offloading **at each decoder layer**. When CPU-to-GPU transfers
+fall behind, AdaLLM reconstructs more historical keys and values on the GPU.
+When GPU compute becomes scarce, it fetches more KV blocks instead. The
+controller learns from the timing of the running workload without an offline
+hardware profile.
 
----
+## Contributions
 
-## About
+| Mechanism | How it works |
+| --- | --- |
+| [Layer-wise feedback](vllm/v1/worker/opt_dynamic_replay.py) | Measure the gap between I/O readiness and compute readiness at the attention boundary. Adjust a block budget and assign contiguous suffixes of requests to replay. |
+| [Stability control](vllm/v1/worker/imbalance_controller.py) | Separate steady operation, transition detection and tracking so that a transient timing spike has less influence on the budget. |
+| [Speculative planning](vllm/v1/worker/gpu_model_runner.py) | Build a future replay plan on a CPU thread while the GPU executes. Reuse prior work when the allocation is stable and finish attention metadata on the main thread. |
+| [Segmented DMA](csrc/runkv_ce/encoder.h) | Skip replayed blocks and copy the remaining contiguous KV ranges directly. An optional copy-engine backend batches publication and pipelines independent copies. |
 
-This is RunKV version of vLLM(Forked From vanilla vLLM).
+## How the controller responds
 
-Llama 2 7B 的 RunKV、动态逐层回放、TightLLM profiling，以及
-normal/staged RunKV 与 TightLLM 双系统自动化测试方法见
-[docs/runkv_llama2.md](docs/runkv_llama2.md)。
+![RTX 4090 layer timing for OPT-2.7B. After I/O or compute workers start at steps 16 and 32, AdaLLM stays closer to zero imbalance than TightLLM.](docs/assets/adallm/feedback.svg)
 
-## Startup
-- Clone the resposity:
-```
-git clone https://github.com/The-Lyc/vllm-RunKV.git
-cd vllm-RunKV
-```
-- create venv
-```
-uv venv --python 3.12 --seed
-source .venv/bin/activate
-```
+Each point averages 31 layer boundaries. Positive values mean the GPU is
+waiting for data. Negative values mean compute finishes later. The chart
+compares AdaLLM with our [TightLLM implementation](vllm/v1/worker/tightllm_ilp_planner.py)
+over the first 48 engine steps. A worker starts at step 16 and another at step 32.
 
-- config cuda environment
-```
-export CUDA_HOME=/usr/local/cuda-12.8
-export PATH="$CUDA_HOME/bin:$PATH"
-export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
-```
+[All 143 steps per run](analysis_artifacts/rtx4090/results/feedback.csv) ·
+[Raw I/O traces](analysis_artifacts/rtx4090/raw/throughput/opt-2.7b/io/1k) ·
+[Raw compute traces](analysis_artifacts/rtx4090/raw/throughput/opt-2.7b/sm/1k)
 
-- install torch
-```
-uv pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu128
-```
+## Paper results
 
-- install dependencies
-```
-python -m pip install -r requirements/build.txt
-```
+The paper reports the following **mean decode throughput gains**. Each
+setting compares AdaLLM with the fastest of TightLLM, KVPR and FlexGen.
+Each column averages 16 settings across the RTX 4090 and A800, four models
+and four prompt lengths from 1K to 8K.
 
-- compile runkv kernel
-```
-MAX_JOBS=16 TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9;9.0" \
-python setup_runkv.py build_ext --inplace
-# validate
-python -c "import runkv_kernels; print(runkv_kernels.batch_copy_blocks)"
+| Stable resources | I/O contention | Compute contention |
+| :---: | :---: | :---: |
+| **+4.3%** | **+26.9%** | **+85.2%** |
+
+The [RTX 4090 release](analysis_artifacts/rtx4090/README.md) contains **98 inference runs**
+and **4,230 copy-engine trials**. The [full-system ablations](analysis_artifacts/rtx4090/results/ablation.csv)
+used per-segment copies (`segment`). The [copy-engine microbenchmark](analysis_artifacts/rtx4090/results/ce.csv)
+isolates batch publication and pipelined execution.
+
+## Recompute the RTX 4090 tables
+
+With Git and Python 3.10+ you can verify the data and regenerate the tables
+on a CPU. No model weights, CUDA installation or Python packages are required.
+
+```bash
+git clone https://github.com/The-Lyc/AdaLLM.git
+cd AdaLLM
+python3 analysis_artifacts/rtx4090/reproduce.py
 ```
 
-- compile vllm kernels
-```
-MAX_JOBS=16 NVCC_THREADS=1 VLLM_TARGET_DEVICE=cuda \
-python -m pip install -e . --no-build-isolation -v
-# validate
-python -c "import vllm; import vllm._C; import vllm._moe_C; print('vLLM extensions OK')"
-```
+[Decode throughput](analysis_artifacts/rtx4090/results/throughput.csv) ·
+[Mean absolute imbalance](analysis_artifacts/rtx4090/results/imbalance.csv) ·
+[Planning stability](analysis_artifacts/rtx4090/results/planning.csv) ·
+[Checksums](analysis_artifacts/rtx4090/SHA256SUMS)
 
-## Roadmap
+## Run inference
 
-| Feature                                                       | Code | Test | 
-| ----------------------------------------------------------- | ---- | ---- |
-| Decoupled-Paged Attention                                   | ✅    | ✅   | 
-| UVA-based Copy                                              | ✅    | ✅   | 
-| Compute-IO Overlapping                                      | ✅    | ✅   |
-| IO & Recompute Policy                                       | 🚧    | 🚧   | 
-| Reservation & Eviction Policy                               | 🚧    | 🚧   | 
-| Dynamic Buffers' Size                                       | 🚧    | 🚧   | 
-| Dynamic Buffers' Layout                                     | 🚧    | 🚧   | 
+Follow the [build and inference guide](docs/adallm_quickstart.md) for
+[OPT-2.7B](docs/adallm_quickstart.md#opt-27b) or
+[Llama 2 7B](docs/adallm_quickstart.md#llama-2-7b). Both examples use one
+GPU and enable the feedback controller, state machine and asynchronous
+planning. With the observation scripts, set `DRY_RUN=0` to apply decisions.
+
+The source keeps the **RunKV** name for runtime options, scripts and trace
+fields. Start with the [benchmark presets](configs), [Llama 2 guide](docs/runkv_llama2.md)
+or [experiment history](docs/runkv_test_history.md). See the [implementation notes](docs/adallm_quickstart.md#implementation-notes)
+for the precise control and planning rules. The fork retains vLLM's
+[Apache 2.0 license](LICENSE).

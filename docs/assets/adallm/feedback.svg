@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 454" width="1080" height="454" role="img" aria-labelledby="title desc">
+  <title id="title">Layer timing under changing resource contention</title>
+  <desc id="desc">The first 48 engine steps of the 1K OPT-2.7B runs on an RTX 4090. A background worker starts at step 16 and another at step 32. AdaLLM's mean signed imbalance stays closer to zero than TightLLM's after both transitions.</desc>
+  <!-- Source: analysis_artifacts/rtx4090/results/feedback.csv. One point per step, no smoothing. -->
+  <rect width="1080" height="454" fill="#fff" rx="12"/>
+  <g font-family="Arial, Liberation Sans, sans-serif">
+    <text x="34" y="38" fill="#10263e" font-size="23" font-weight="700" text-anchor="start">Mean signed imbalance per layer (ms)</text>
+    <text x="34" y="65" fill="#495f75" font-size="17" font-weight="400" text-anchor="start">OPT-2.7B   /   1K prompt   /   RTX 4090</text>
+    <path d="M738 40 L778 40" stroke="#006c71" stroke-width="4"/>
+    <text x="789" y="46" fill="#006c71" font-size="19" font-weight="700" text-anchor="start">AdaLLM</text>
+    <path d="M888 40 L928 40" stroke="#b64a15" stroke-width="3.4" stroke-dasharray="8 5"/>
+    <text x="939" y="46" fill="#b64a15" font-size="19" font-weight="700" text-anchor="start">TightLLM</text>
+    <path d="M32 85 L1048 85" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="294" y="116" fill="#10263e" font-size="21" font-weight="700" text-anchor="middle">I/O contention</text>
+    <rect x="72" y="128" width="148" height="250" fill="#f8fafc"/>
+    <text x="146" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">0 workers</text>
+    <rect x="220" y="128" width="148" height="250" fill="#f0f5fa"/>
+    <text x="294" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">1 worker</text>
+    <rect x="368" y="128" width="148" height="250" fill="#e8eff7"/>
+    <text x="442" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">2 workers</text>
+    <path d="M220 128 L220 378" stroke="#9eafc1" stroke-width="1.2" stroke-dasharray="3 4"/>
+    <path d="M368 128 L368 378" stroke="#9eafc1" stroke-width="1.2" stroke-dasharray="3 4"/>
+    <path d="M72 189 L516 189" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="62" y="195" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">20</text>
+    <path d="M72 224 L516 224" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="62" y="230" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">15</text>
+    <path d="M72 259 L516 259" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="62" y="265" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">10</text>
+    <path d="M72 294 L516 294" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="62" y="300" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">5</text>
+    <path d="M72 329 L516 329" stroke="#8699aa" stroke-width="1.8"/>
+    <text x="62" y="335" fill="#495f75" font-size="16" font-weight="700" text-anchor="end">0</text>
+    <path d="M72 364 L516 364" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="62" y="370" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−5</text>
+    <path d="M72 378 L516 378" stroke="#9eafc1" stroke-width="1"/>
+    <path d="M76.625 378 L76.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="76.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">0</text>
+    <path d="M150.625 378 L150.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="150.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">8</text>
+    <path d="M224.625 378 L224.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="224.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">16</text>
+    <path d="M298.625 378 L298.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="298.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">24</text>
+    <path d="M372.625 378 L372.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="372.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">32</text>
+    <path d="M446.625 378 L446.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="446.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">40</text>
+    <path d="M511.375 378 L511.375 383" stroke="#495f75" stroke-width="1"/>
+    <text x="511.375" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">47</text>
+    <text x="294" y="434" fill="#495f75" font-size="18" font-weight="600" text-anchor="middle">Engine step</text>
+    <polyline id="io-tightllm" points="76.62,347.26 85.88,338.03 95.12,331.90 104.38,326.14 113.62,325.98 122.88,326.37 132.12,325.25 141.38,327.28 150.62,326.22 159.88,326.11 169.12,326.76 178.38,326.74 187.62,326.45 196.88,325.88 206.12,323.67 215.38,329.16 224.62,265.16 233.88,264.40 243.12,264.33 252.38,265.38 261.62,265.17 270.88,259.71 280.12,264.68 289.38,264.69 298.62,264.41 307.88,264.82 317.12,264.35 326.38,262.26 335.62,258.66 344.88,264.65 354.12,264.77 363.38,266.06 372.62,196.04 381.88,194.00 391.12,188.14 400.38,195.20 409.62,195.33 418.88,195.40 428.12,188.78 437.38,192.56 446.62,194.92 455.88,194.75 465.12,194.75 474.38,184.13 483.62,194.65 492.88,194.16 502.12,194.56 511.38,187.26" fill="none" stroke="#b64a15" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 5"/>
+    <circle cx="224.62" cy="265.16" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <circle cx="372.62" cy="196.04" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <circle cx="511.38" cy="187.26" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <polyline id="io-adallm" points="76.62,347.27 85.88,344.68 95.12,331.49 104.38,327.06 113.62,326.50 122.88,327.27 132.12,327.54 141.38,328.11 150.62,328.79 159.88,328.54 169.12,329.01 178.38,328.82 187.62,328.82 196.88,330.63 206.12,328.93 215.38,328.71 224.62,302.25 233.88,307.01 243.12,337.51 252.38,333.78 261.62,333.49 270.88,333.03 280.12,333.83 289.38,330.55 298.62,330.73 307.88,333.86 317.12,332.86 326.38,330.89 335.62,333.05 344.88,332.27 354.12,332.32 363.38,331.85 372.62,342.57 381.88,328.92 391.12,334.73 400.38,334.57 409.62,333.30 418.88,331.87 428.12,329.65 437.38,334.65 446.62,333.69 455.88,334.44 465.12,334.41 474.38,334.26 483.62,330.95 492.88,331.48 502.12,332.73 511.38,334.19" fill="none" stroke="#006c71" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="224.62" cy="302.25" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+    <circle cx="372.62" cy="342.57" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+    <circle cx="511.38" cy="334.19" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+    <text x="830" y="116" fill="#10263e" font-size="21" font-weight="700" text-anchor="middle">Compute contention</text>
+    <rect x="608" y="128" width="148" height="250" fill="#f8fafc"/>
+    <text x="682" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">0 workers</text>
+    <rect x="756" y="128" width="148" height="250" fill="#f0f5fa"/>
+    <text x="830" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">1 worker</text>
+    <rect x="904" y="128" width="148" height="250" fill="#e8eff7"/>
+    <text x="978" y="149" fill="#495f75" font-size="16" font-weight="600" text-anchor="middle">2 workers</text>
+    <path d="M756 128 L756 378" stroke="#9eafc1" stroke-width="1.2" stroke-dasharray="3 4"/>
+    <path d="M904 128 L904 378" stroke="#9eafc1" stroke-width="1.2" stroke-dasharray="3 4"/>
+    <path d="M608 154 L1052 154" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="160" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">5</text>
+    <path d="M608 189 L1052 189" stroke="#8699aa" stroke-width="1.8"/>
+    <text x="598" y="195" fill="#495f75" font-size="16" font-weight="700" text-anchor="end">0</text>
+    <path d="M608 224 L1052 224" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="230" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−5</text>
+    <path d="M608 259 L1052 259" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="265" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−10</text>
+    <path d="M608 294 L1052 294" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="300" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−15</text>
+    <path d="M608 329 L1052 329" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="335" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−20</text>
+    <path d="M608 364 L1052 364" stroke="#d9e2ea" stroke-width="1"/>
+    <text x="598" y="370" fill="#495f75" font-size="16" font-weight="400" text-anchor="end">−25</text>
+    <path d="M608 378 L1052 378" stroke="#9eafc1" stroke-width="1"/>
+    <path d="M612.625 378 L612.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="612.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">0</text>
+    <path d="M686.625 378 L686.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="686.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">8</text>
+    <path d="M760.625 378 L760.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="760.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">16</text>
+    <path d="M834.625 378 L834.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="834.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">24</text>
+    <path d="M908.625 378 L908.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="908.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">32</text>
+    <path d="M982.625 378 L982.625 383" stroke="#495f75" stroke-width="1"/>
+    <text x="982.625" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">40</text>
+    <path d="M1047.38 378 L1047.38 383" stroke="#495f75" stroke-width="1"/>
+    <text x="1047.38" y="401" fill="#495f75" font-size="16" font-weight="400" text-anchor="middle">47</text>
+    <text x="830" y="434" fill="#495f75" font-size="18" font-weight="600" text-anchor="middle">Engine step</text>
+    <polyline id="sm-tightllm" points="612.62,209.53 621.88,196.61 631.12,190.03 640.38,183.56 649.62,183.94 658.88,183.22 668.12,182.67 677.38,183.88 686.62,182.80 695.88,182.61 705.12,181.36 714.38,181.96 723.62,181.27 732.88,182.28 742.12,181.48 751.38,181.63 760.62,257.71 769.88,262.87 779.12,261.87 788.38,261.23 797.62,260.94 806.88,260.54 816.12,260.59 825.38,268.49 834.62,267.54 843.88,265.81 853.12,266.67 862.38,269.70 871.62,270.03 880.88,270.61 890.12,271.05 899.38,271.44 908.62,354.03 917.88,355.71 927.12,352.91 936.38,353.30 945.62,353.99 954.88,354.17 964.12,354.99 973.38,355.34 982.62,356.06 991.88,355.88 1001.12,353.55 1010.38,354.31 1019.62,353.98 1028.88,354.76 1038.12,355.01 1047.38,353.86" fill="none" stroke="#b64a15" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="8 5"/>
+    <circle cx="760.62" cy="257.71" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <circle cx="908.62" cy="354.03" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <circle cx="1047.38" cy="353.86" r="4.2" stroke="white" stroke-width="1.3" fill="#b64a15"/>
+    <polyline id="sm-adallm" points="612.62,207.09 621.88,205.14 631.12,190.08 640.38,188.83 649.62,187.76 658.88,188.12 668.12,186.69 677.38,187.75 686.62,188.37 695.88,188.17 705.12,186.30 714.38,188.45 723.62,187.64 732.88,187.88 742.12,205.61 751.38,190.24 760.62,251.18 769.88,185.46 779.12,178.02 788.38,174.87 797.62,167.95 806.88,176.27 816.12,162.06 825.38,178.15 834.62,175.29 843.88,172.50 853.12,173.31 862.38,163.65 871.62,169.14 880.88,162.61 890.12,165.88 899.38,169.91 908.62,186.83 917.88,176.06 927.12,176.00 936.38,178.61 945.62,167.90 954.88,178.15 964.12,183.50 973.38,179.08 982.62,180.82 991.88,176.04 1001.12,174.12 1010.38,183.43 1019.62,178.15 1028.88,173.71 1038.12,177.90 1047.38,174.17" fill="none" stroke="#006c71" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="760.62" cy="251.18" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+    <circle cx="908.62" cy="186.83" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+    <circle cx="1047.38" cy="174.17" r="4.2" stroke="white" stroke-width="1.3" fill="#006c71"/>
+  </g>
+</svg>
