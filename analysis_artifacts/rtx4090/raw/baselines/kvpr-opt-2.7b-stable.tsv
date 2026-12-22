@@ -1,0 +1,5 @@
+model size	gpu_batch_size	num_gpu_batches	prompt_len	gen_len	recompute_len	compress_weight	load_partial_weight	cache_size	hidden_size	gpu_peak_mem	prefill_latency	prefill_throughput	decode_latency	decode_throughput	total_latency	total_throughput
+4.929	32	1	1000	128	893	False	False	11.016	0.172	5.375	2.882	11103.204	94.030	43.220	96.912	42.265
+4.929	16	1	2000	64	1635	False	False	10.078	0.157	9.221	3.232	9899.922	46.072	21.879	49.305	20.769
+4.929	4	1	4000	32	3193	False	False	4.922	0.077	8.546	2.168	7379.887	10.658	11.634	12.826	9.980
+4.929	1	1	8000	16	6349	False	False	2.446	0.038	8.251	1.629	4910.141	4.126	3.635	5.756	2.780
