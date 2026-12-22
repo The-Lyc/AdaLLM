@@ -1,0 +1,160 @@
+{
+  "status": "complete",
+  "started_utc": "2026-10-22T13:45:19.389355+00:00",
+  "tinygrad_commit": "794d314db5f67328b86886898e30f3c6a6d21a39",
+  "python": "3.12.13 (main, Jun 23 2026, 15:18:55) [Clang 22.1.3 ]",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "affinity": [
+    0
+  ],
+  "layout": "independent",
+  "channel": "async",
+  "warmup_rounds": 3,
+  "measured_rounds": 15,
+  "seed": 20261022,
+  "max_payload_bytes": 268435456,
+  "planned_cells": [
+    {
+      "count": 1,
+      "segment_bytes": 32768,
+      "payload_bytes": 32768
+    },
+    {
+      "count": 1,
+      "segment_bytes": 65536,
+      "payload_bytes": 65536
+    },
+    {
+      "count": 1,
+      "segment_bytes": 262144,
+      "payload_bytes": 262144
+    },
+    {
+      "count": 1,
+      "segment_bytes": 1048576,
+      "payload_bytes": 1048576
+    },
+    {
+      "count": 16,
+      "segment_bytes": 32768,
+      "payload_bytes": 524288
+    },
+    {
+      "count": 16,
+      "segment_bytes": 65536,
+      "payload_bytes": 1048576
+    },
+    {
+      "count": 16,
+      "segment_bytes": 262144,
+      "payload_bytes": 4194304
+    },
+    {
+      "count": 16,
+      "segment_bytes": 1048576,
+      "payload_bytes": 16777216
+    },
+    {
+      "count": 64,
+      "segment_bytes": 32768,
+      "payload_bytes": 2097152
+    },
+    {
+      "count": 64,
+      "segment_bytes": 65536,
+      "payload_bytes": 4194304
+    },
+    {
+      "count": 64,
+      "segment_bytes": 262144,
+      "payload_bytes": 16777216
+    },
+    {
+      "count": 64,
+      "segment_bytes": 1048576,
+      "payload_bytes": 67108864
+    },
+    {
+      "count": 256,
+      "segment_bytes": 32768,
+      "payload_bytes": 8388608
+    },
+    {
+      "count": 256,
+      "segment_bytes": 65536,
+      "payload_bytes": 16777216
+    },
+    {
+      "count": 256,
+      "segment_bytes": 262144,
+      "payload_bytes": 67108864
+    },
+    {
+      "count": 256,
+      "segment_bytes": 1048576,
+      "payload_bytes": 268435456
+    },
+    {
+      "count": 1024,
+      "segment_bytes": 32768,
+      "payload_bytes": 33554432
+    },
+    {
+      "count": 1024,
+      "segment_bytes": 65536,
+      "payload_bytes": 67108864
+    },
+    {
+      "count": 1024,
+      "segment_bytes": 262144,
+      "payload_bytes": 268435456
+    },
+    {
+      "count": 4096,
+      "segment_bytes": 32768,
+      "payload_bytes": 134217728
+    },
+    {
+      "count": 4096,
+      "segment_bytes": 65536,
+      "payload_bytes": 268435456
+    }
+  ],
+  "timing": {
+    "native": "raw_ce_run checks, dynamic encoding, publication, completion observation",
+    "excluded": "allocation/registration, input generation, poison, readback, verification, decoding, Python FFI",
+    "gpu": "CE timestamp interval; multi-publication includes CPU supply gaps"
+  },
+  "validation": "poison before and full CE D2H + CPU comparison after every warmup/measured batch",
+  "source_hashes": {
+    "h2d_ce_segment_matrix.py": "cb18b3715874b36ccca6f48fbe258f28ce21004cd073eec26073f54dd266de46",
+    "h2d_raw_ce_probe.cpp": "8bae066f99004dc0aab360ac571cad36e5aeec8252198f8b926ff7a9d898824e",
+    "runkv_ce_channel.py": "073d416f1326b7aab61b70a071832c5ef6e00b7701b4a5670217e1600d93c5d1"
+  },
+  "gpu": "NVIDIA GeForce RTX 4090, 595.91.07, 24564 MiB, 18 MiB, 0 %",
+  "worker_order": [
+    16,
+    256,
+    1,
+    1024,
+    64,
+    4096
+  ],
+  "finished_utc": "2026-10-22T13:45:45.353983+00:00",
+  "samples_sha256": "5ec26fcf8af44dcbbefe40d3917679444b85466f0f2868162f746f3ac7d303c8",
+  "completed_workers": 6,
+  "experiment": "ce_segment_32k_20261022",
+  "benchmark": "h2d_ce_segment_matrix.py",
+  "arguments": [
+    "--counts",
+    "1,16,64,256,1024,4096",
+    "--sizes",
+    "32768,65536,262144,1048576",
+    "--warmup",
+    "3",
+    "--reps",
+    "15",
+    "--cpu",
+    "0"
+  ]
+}
